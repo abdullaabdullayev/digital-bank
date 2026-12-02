@@ -1,0 +1,16 @@
+plugins {
+    id 'org.springframework.boot'
+}
+
+// The gateway is reactive (WebFlux), so it does not depend on the servlet-based common module.
+dependencies {
+    implementation 'org.springframework.cloud:spring-cloud-starter-gateway-server-webflux'
+    implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+
+    testImplementation 'org.testcontainers:junit-jupiter'
+    testImplementation 'com.github.dasniko:testcontainers-keycloak:3.7.0'
+}
+
+// The realm used by docker compose is also imported into the Keycloak test container.
+sourceSets.test.resources.srcDir rootProject.file('infra/keycloak')

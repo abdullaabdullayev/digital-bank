@@ -20,14 +20,18 @@ public class CustomerService {
         this.customers = customers;
     }
 
+    /**
+     * @param keycloakUserId login to link the customer to, or {@code null} for a branch-only customer
+     */
     @Transactional
-    public Customer register(CreateCustomerRequest request) {
-        if (customers.existsByNationalIdOrEmail(request.nationalId().toUpperCase(), request.email().toLowerCase())) {
+    public Customer register(CreateCustomerRequest request, String keycloakUserId) {
+        if (customers.existsByNationalIdOrEmail(request.nationalId().toUpperCase(), request.email().toLowerCase())
+                || (keycloakUserId != null && customers.existsByKeycloakUserId(keycloakUserId))) {
             throw new BusinessException(AccountErrorCode.CUSTOMER_ALREADY_EXISTS,
-                    "A customer with this national ID or e-mail is already registered");
+                    "A customer with this national ID, e-mail or login is already registered");
         }
-        return customers.save(new Customer(
-                request.nationalId(), request.firstName(), request.lastName(), request.email()));
+        return customers.save(new Customer(request.nationalId(), request.firstName(), request.lastName(),
+                request.email(), keycloakUserId));
     }
 
     @Transactional(readOnly = true)
@@ -35,5 +39,11 @@ public class CustomerService {
         return customers.findById(id).orElseThrow(() -> new BusinessException(
                 AccountErrorCode.CUSTOMER_NOT_FOUND, "Customer " + id + " does not exist",
                 Map.of("customerId", id)));
+    }
+
+    @Transactional(readOnly = true)
+    public Customer getByKeycloakUserId(String keycloakUserId) {
+        return customers.findByKeycloakUserId(keycloakUserId).orElseThrow(() -> new BusinessException(
+                AccountErrorCode.CUSTOMER_NOT_FOUND, "No customer profile is linked to this login yet"));
     }
 }

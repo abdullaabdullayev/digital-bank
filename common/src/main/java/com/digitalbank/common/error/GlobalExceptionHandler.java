@@ -66,7 +66,8 @@ public class GlobalExceptionHandler {
         return problem(CommonErrorCode.INTERNAL_ERROR, "An unexpected error occurred");
     }
 
-    static ProblemDetail problem(ErrorCode code, String detail) {
+    /** Builds the standard problem body; also used by security handlers that run outside MVC. */
+    public static ProblemDetail problem(ErrorCode code, String detail) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(code.status(), detail);
         problem.setTitle(code.title());
         problem.setType(URI.create("urn:digital-bank:error:" + code.code().toLowerCase().replace('_', '-')));

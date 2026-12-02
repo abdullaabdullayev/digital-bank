@@ -45,7 +45,7 @@ flowchart LR
 |---|---|---|
 | `common` | Money type, RFC 7807 error handling shared by all services | ✅ |
 | [`account-service`](#account-service) | Customers, accounts, double-entry ledger, balances | ✅ |
-| `gateway` | Routing, OAuth2 token relay, Redis rate limiting | ⏳ |
+| [`gateway`](#security) | Single entry point, JWT validation, request ids (Redis rate limiting in stage 4) | ✅ |
 | `transfer-service` | Transfer API, outbox, Kafka saga, idempotency | ⏳ |
 | `exchange-rate-service` | SOAP endpoint (WSDL-first) and CBAR rate import | ⏳ |
 | `notification-service` | Kafka consumer, e-mail notifications, dead-letter replay | ⏳ |
@@ -78,29 +78,75 @@ update is ever lost. The internal cash account, which every posting touches, is 
 pessimistically instead, so unrelated customers never conflict with each other. A database
 `CHECK` constraint is the last line of defence against a negative customer balance.
 
-| Method | Path | Description |
-|---|---|---|
-| `POST` | `/api/v1/customers` | Register a customer |
-| `GET` | `/api/v1/customers/{id}` | Get a customer |
-| `GET` | `/api/v1/customers/{id}/accounts` | List a customer's accounts |
-| `POST` | `/api/v1/accounts` | Open an account |
-| `GET` | `/api/v1/accounts/{id}` | Get an account |
-| `GET` | `/api/v1/accounts/{id}/balance` | Current balance |
-| `POST` | `/api/v1/accounts/{id}/deposits` | Deposit cash |
-| `POST` | `/api/v1/accounts/{id}/withdrawals` | Withdraw cash |
-| `POST` | `/api/v1/accounts/{id}/close` | Close an account (balance must be zero) |
-| `GET` | `/api/v1/accounts/{id}/entries` | Statement, newest first, paged |
+| Method | Path | Description | Who |
+|---|---|---|---|
+| `POST` | `/api/v1/customers` | Register a customer | customer (self), staff |
+| `GET` | `/api/v1/customers/me` | Own customer profile | customer |
+| `GET` | `/api/v1/customers/{id}` | Get a customer | owner, staff |
+| `GET` | `/api/v1/customers/{id}/accounts` | List a customer's accounts | owner, staff |
+| `POST` | `/api/v1/accounts` | Open an account | owner, staff |
+| `GET` | `/api/v1/accounts/{id}` | Get an account | owner, staff |
+| `GET` | `/api/v1/accounts/{id}/balance` | Current balance | owner, staff |
+| `POST` | `/api/v1/accounts/{id}/deposits` | Deposit cash | staff |
+| `POST` | `/api/v1/accounts/{id}/withdrawals` | Withdraw cash | staff |
+| `POST` | `/api/v1/accounts/{id}/close` | Close an account (balance must be zero) | staff |
+| `GET` | `/api/v1/accounts/{id}/entries` | Statement, newest first, paged | owner, staff |
+
+*Staff* means the `TELLER` or `ADMIN` role; *owner* is the customer whose login is linked to the data.
 
 Errors use the shared problem format with codes such as `INSUFFICIENT_FUNDS` (422),
 `NON_ZERO_BALANCE`, `ACCOUNT_NOT_ACTIVE`, `CONCURRENT_UPDATE` (409) and `UNSUPPORTED_CURRENCY` (400).
 
 Code layout (`com.digitalbank.account`): `controller`, `service`, `repository`, `model` (JPA
-entities), `dto`, `exception`, `iban`, `config`. The schema is owned by Flyway; Hibernate only
+entities), `dto`, `exception`, `security`, `iban`, `config`. The schema is owned by Flyway; Hibernate only
 validates it.
 
-Tests: domain unit tests, IBAN tests, and Testcontainers integration tests that run the whole API
+Tests: domain unit tests, IBAN tests, access-control tests for every role, and Testcontainers integration tests that run the whole API
 against PostgreSQL, including 20 parallel withdrawals that must never overdraw the account and a
 check that the ledger stays balanced.
+
+## Security
+
+Authentication is delegated to **Keycloak** (OpenID Connect). The `digital-bank` realm, with its
+roles, client and demo users, lives in [`infra/keycloak/digital-bank-realm.json`](infra/keycloak/digital-bank-realm.json)
+and is imported automatically.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant K as Keycloak
+    participant G as Gateway :8080
+    participant A as account-service :8081
+    C->>K: log in (authorization code + PKCE)
+    K-->>C: access token (JWT, 5 min)
+    C->>G: GET /api/v1/accounts/{id} + Bearer token
+    G->>G: verify signature (JWKS), issuer, expiry; add X-Request-Id
+    G->>A: forward request with the same token
+    A->>A: verify token again, map realm roles, @PreAuthorize ownership check
+    A-->>C: 200, or 401 / 403 as problem+json
+```
+
+- **Defence in depth.** The gateway rejects calls without a valid token, and every service validates
+  the token again, so a request that bypasses the gateway gets nothing.
+- **Roles** come from the token's `realm_access.roles` claim: `CUSTOMER`, `TELLER`, `ADMIN`.
+  Keycloak's built-in roles are ignored.
+- **Ownership.** A customer profile is linked to a login through the token's `sub` claim. A customer
+  sees only their own data; someone else's account and a non-existent one both return `403`, so ids
+  cannot be probed.
+- **Correlation ids.** The gateway sets `X-Request-Id` (keeping a client value only if it is safe)
+  and returns it on every response, including `401`.
+
+Demo users (local only): `alice` / `alice` and `bob` / `bob` (customers), `teller` / `teller`,
+`bank-admin` / `bank-admin`.
+
+```bash
+TOKEN=$(curl -s -d grant_type=password -d client_id=bank-app -d username=alice -d password=alice \
+  http://localhost:8180/realms/digital-bank/protocol/openid-connect/token | jq -r .access_token)
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/customers/me
+```
+
+The password grant is enabled only to make local testing easy; real clients use the authorization
+code flow with PKCE.
 
 ## Getting started
 
@@ -108,10 +154,11 @@ Prerequisites: JDK 21 and Docker.
 
 ```bash
 cp .env.example .env            # set the passwords
-docker compose up -d            # PostgreSQL, Kafka (KRaft), Redis
+docker compose up -d            # PostgreSQL, Kafka (KRaft), Redis, Keycloak (http://localhost:8180)
 docker compose --profile tools up -d   # optional: Kafka UI on http://localhost:8090
 ./gradlew build                 # compile and run all tests
 ./gradlew :account-service:bootRun   # API docs: http://localhost:8081/swagger-ui.html
+./gradlew :gateway:bootRun           # public entry point: http://localhost:8080
 ```
 
 PostgreSQL creates one database per service on first start (`account_db`, `transfer_db`,
@@ -121,7 +168,7 @@ PostgreSQL creates one database per service on first start (`account_db`, `trans
 
 - [x] **Stage 0**: Gradle multi-module skeleton, shared `common` module, Docker Compose infrastructure, CI
 - [x] **Stage 1**: `account-service` with double-entry ledger, optimistic locking, OpenAPI
-- [ ] **Stage 2**: Keycloak, OAuth2 resource servers, API gateway
+- [x] **Stage 2**: Keycloak, OAuth2 resource servers, API gateway
 - [ ] **Stage 3**: `transfer-service` with transactional outbox, Kafka saga, idempotent consumers, DLT
 - [ ] **Stage 4**: Redis idempotency keys, caching, rate limiting, distributed locks
 - [ ] **Stage 5**: SOAP `exchange-rate-service` (Spring Web Services, WSDL-first) and SOAP client

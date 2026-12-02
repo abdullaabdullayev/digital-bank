@@ -1,21 +1,18 @@
 package com.digitalbank.account.controller;
 
+import com.digitalbank.account.PostgresIntegrationTest;
 import com.digitalbank.account.iban.IbanGenerator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -27,19 +24,12 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
-@AutoConfigureMockMvc
-@Testcontainers(disabledWithoutDocker = true)
-class AccountApiIntegrationTest {
-
-    @Container
-    @ServiceConnection
-    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+/** Business behaviour of the API, called as a teller (staff). Access rules are in AccessControlIntegrationTest. */
+class AccountApiIntegrationTest extends PostgresIntegrationTest {
 
     @Autowired
     MockMvc mvc;
@@ -206,7 +196,13 @@ class AccountApiIntegrationTest {
     }
 
     private ResultActions send(String url, String body) throws Exception {
-        return mvc.perform(post(url).contentType(MediaType.APPLICATION_JSON).content(body));
+        return mvc.perform(post(url).with(teller()).contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    private static MockHttpServletRequestBuilder get(String url) {
+        MockHttpServletRequestBuilder request = MockMvcRequestBuilders.get(url);
+        request.with(teller());
+        return request;
     }
 
     private JsonNode read(MvcResult result) throws Exception {

@@ -25,6 +25,8 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
 
     List<Account> findAllByCustomerIdOrderByOpenedAt(UUID customerId);
 
+    boolean existsByIdAndCustomerKeycloakUserId(UUID id, String keycloakUserId);
+
     @Query(value = "select nextval('account_number_seq')", nativeQuery = true)
     long nextAccountSequence();
 }

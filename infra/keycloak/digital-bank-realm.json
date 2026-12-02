@@ -1,0 +1,78 @@
+{
+  "realm": "digital-bank",
+  "enabled": true,
+  "displayName": "Digital Bank",
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "roles": {
+    "realm": [
+      { "name": "CUSTOMER", "description": "Bank customer: sees only their own customer profile and accounts" },
+      { "name": "TELLER", "description": "Branch employee: registers customers, opens accounts, handles cash" },
+      { "name": "ADMIN", "description": "Back-office administrator: full access" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "bank-app",
+      "name": "Digital Bank web and mobile apps",
+      "description": "Public client. Authorization code + PKCE for browsers; direct access grants are enabled only for local demos and tests.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:8080/*", "http://localhost:8081/*"],
+      "webOrigins": ["http://localhost:8080", "http://localhost:8081"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8080/*"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "email": "alice@example.com",
+      "firstName": "Alice",
+      "lastName": "Customer",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "alice", "temporary": false }],
+      "realmRoles": ["CUSTOMER"]
+    },
+    {
+      "username": "bob",
+      "email": "bob@example.com",
+      "firstName": "Bob",
+      "lastName": "Customer",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "bob", "temporary": false }],
+      "realmRoles": ["CUSTOMER"]
+    },
+    {
+      "username": "teller",
+      "email": "teller@example.com",
+      "firstName": "Tara",
+      "lastName": "Teller",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "teller", "temporary": false }],
+      "realmRoles": ["TELLER"]
+    },
+    {
+      "username": "bank-admin",
+      "email": "bank-admin@example.com",
+      "firstName": "Bank",
+      "lastName": "Admin",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "bank-admin", "temporary": false }],
+      "realmRoles": ["ADMIN"]
+    }
+  ]
+}
