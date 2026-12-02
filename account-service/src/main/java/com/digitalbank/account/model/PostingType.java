@@ -2,5 +2,8 @@ package com.digitalbank.account.model;
 
 public enum PostingType {
     DEPOSIT,
-    WITHDRAWAL
+    WITHDRAWAL,
+    TRANSFER_DEBIT,
+    TRANSFER_CREDIT,
+    TRANSFER_REFUND
 }

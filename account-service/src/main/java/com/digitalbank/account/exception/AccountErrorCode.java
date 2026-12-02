@@ -13,6 +13,7 @@ public enum AccountErrorCode implements ErrorCode {
     CURRENCY_MISMATCH(HttpStatus.BAD_REQUEST, "Currency does not match the account"),
     INSUFFICIENT_FUNDS(HttpStatus.UNPROCESSABLE_ENTITY, "Insufficient funds"),
     NON_ZERO_BALANCE(HttpStatus.CONFLICT, "Account balance is not zero"),
+    NOT_ACCOUNT_OWNER(HttpStatus.FORBIDDEN, "Account belongs to another customer"),
     CONCURRENT_UPDATE(HttpStatus.CONFLICT, "Account was modified concurrently");
 
     private final HttpStatus status;

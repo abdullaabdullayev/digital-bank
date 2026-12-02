@@ -43,10 +43,11 @@ flowchart LR
 
 | Service | Responsibility | Status |
 |---|---|---|
-| `common` | Money type, RFC 7807 error handling shared by all services | ✅ |
+| `common` | Money type, RFC 7807 errors, Kafka message contracts, shared resource-server security | ✅ |
+| `messaging` | Transactional outbox, idempotent consumers, retry and dead-letter handling | ✅ |
 | [`account-service`](#account-service) | Customers, accounts, double-entry ledger, balances | ✅ |
 | [`gateway`](#security) | Single entry point, JWT validation, request ids (Redis rate limiting in stage 4) | ✅ |
-| `transfer-service` | Transfer API, outbox, Kafka saga, idempotency | ⏳ |
+| [`transfer-service`](#transfer-service-and-the-kafka-saga) | Transfer API, Kafka saga orchestration, idempotency keys | ✅ |
 | `exchange-rate-service` | SOAP endpoint (WSDL-first) and CBAR rate import | ⏳ |
 | `notification-service` | Kafka consumer, e-mail notifications, dead-letter replay | ⏳ |
 
@@ -105,6 +106,65 @@ Tests: domain unit tests, IBAN tests, access-control tests for every role, and T
 against PostgreSQL, including 20 parallel withdrawals that must never overdraw the account and a
 check that the ledger stays balanced.
 
+## transfer-service and the Kafka saga
+
+A transfer touches two accounts, but each service owns its own database, so there is no single
+database transaction to wrap it in. It runs as an **orchestrated saga** instead: transfer-service
+stores the transfer and decides every step; account-service executes commands and reports back.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant T as transfer-service
+    participant K as Kafka
+    participant A as account-service
+    C->>T: POST /transfers (Idempotency-Key)
+    T->>T: save PENDING + DEBIT command in outbox (one tx)
+    T-->>C: 202 Accepted
+    T->>K: transfer.commands: DEBIT source
+    K->>A: DEBIT
+    A->>A: source -> GL-TRANSIT, event in outbox (one tx)
+    A->>K: transfer.events: DEBIT succeeded
+    K->>T: DEBITED, CREDIT command in outbox
+    T->>K: transfer.commands: CREDIT target
+    K->>A: CREDIT
+    A->>K: transfer.events: CREDIT succeeded / rejected
+    K->>T: COMPLETED, or REFUND source -> COMPENSATED
+```
+
+States: `PENDING → DEBITED → COMPLETED`; a rejected debit ends in `FAILED`; a rejected credit
+triggers a refund (`COMPENSATING → COMPENSATED`). Between the two steps the money sits in the
+bank's `GL-TRANSIT-<currency>` ledger account, so the books balance at every moment.
+
+How it stays correct when things go wrong:
+
+- **Transactional outbox** ([`messaging`](messaging/src/main/java/com/digitalbank/messaging)). A
+  message is written to `outbox_messages` in the same transaction as the change it describes, and a
+  relay publishes it. A crash can no longer lose a message or publish one for a rolled-back change.
+  Rows are claimed with `FOR UPDATE SKIP LOCKED`, so several instances can relay in parallel.
+- **Idempotent consumers.** Delivery is at-least-once, so each consumer records message ids in
+  `processed_messages` in the same transaction as its work. A redelivered command is skipped: money
+  never moves twice. The tests deliver every event twice to prove it.
+- **Business rejections are events, not errors.** Insufficient funds, a closed or foreign account,
+  or a currency mismatch produce a `rejected` event with a reason code. Only technical failures are
+  retried (exponential backoff), and records that still fail, such as malformed JSON, go to a
+  `<topic>-dlt` dead-letter topic instead of blocking the partition.
+- **Ordering.** Commands are keyed by account id and events by transfer id, so messages about the
+  same account or transfer stay in order within a partition.
+- **Ownership without a synchronous call.** A customer's DEBIT command carries their login;
+  account-service rejects it with `NOT_ACCOUNT_OWNER` if the source account is not theirs.
+- **Idempotency-Key header.** Retrying `POST /transfers` with the same key returns the original
+  transfer (`Idempotent-Replayed: true`); reusing a key for a different request is a `422`.
+
+| Method | Path | Description | Who |
+|---|---|---|---|
+| `POST` | `/api/v1/transfers` | Start a transfer, returns `202` with status `PENDING` | customer (own source account), staff |
+| `GET` | `/api/v1/transfers/{id}` | Transfer with its saga status and failure reason | initiator, staff |
+| `GET` | `/api/v1/transfers` | List transfers, newest first | own (customer), all (staff) |
+
+Only same-currency transfers are supported for now; currency conversion arrives with the SOAP
+exchange-rate service in stage 5.
+
 ## Security
 
 Authentication is delegated to **Keycloak** (OpenID Connect). The `digital-bank` realm, with its
@@ -158,6 +218,7 @@ docker compose up -d            # PostgreSQL, Kafka (KRaft), Redis, Keycloak (ht
 docker compose --profile tools up -d   # optional: Kafka UI on http://localhost:8090
 ./gradlew build                 # compile and run all tests
 ./gradlew :account-service:bootRun   # API docs: http://localhost:8081/swagger-ui.html
+./gradlew :transfer-service:bootRun  # http://localhost:8082/swagger-ui.html
 ./gradlew :gateway:bootRun           # public entry point: http://localhost:8080
 ```
 
@@ -169,7 +230,7 @@ PostgreSQL creates one database per service on first start (`account_db`, `trans
 - [x] **Stage 0**: Gradle multi-module skeleton, shared `common` module, Docker Compose infrastructure, CI
 - [x] **Stage 1**: `account-service` with double-entry ledger, optimistic locking, OpenAPI
 - [x] **Stage 2**: Keycloak, OAuth2 resource servers, API gateway
-- [ ] **Stage 3**: `transfer-service` with transactional outbox, Kafka saga, idempotent consumers, DLT
+- [x] **Stage 3**: `transfer-service` with transactional outbox, Kafka saga, idempotent consumers, DLT
 - [ ] **Stage 4**: Redis idempotency keys, caching, rate limiting, distributed locks
 - [ ] **Stage 5**: SOAP `exchange-rate-service` (Spring Web Services, WSDL-first) and SOAP client
 - [ ] **Stage 6**: `notification-service`

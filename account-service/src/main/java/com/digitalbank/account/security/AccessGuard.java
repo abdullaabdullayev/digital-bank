@@ -2,6 +2,7 @@ package com.digitalbank.account.security;
 
 import com.digitalbank.account.repository.AccountRepository;
 import com.digitalbank.account.repository.CustomerRepository;
+import com.digitalbank.common.security.Roles;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 

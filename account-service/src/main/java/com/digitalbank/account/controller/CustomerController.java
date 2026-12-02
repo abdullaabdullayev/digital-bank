@@ -4,7 +4,7 @@ import com.digitalbank.account.dto.AccountResponse;
 import com.digitalbank.account.dto.CreateCustomerRequest;
 import com.digitalbank.account.dto.CustomerResponse;
 import com.digitalbank.account.model.Customer;
-import com.digitalbank.account.security.Roles;
+import com.digitalbank.common.security.Roles;
 import com.digitalbank.account.service.AccountService;
 import com.digitalbank.account.service.CustomerService;
 import io.swagger.v3.oas.annotations.Operation;

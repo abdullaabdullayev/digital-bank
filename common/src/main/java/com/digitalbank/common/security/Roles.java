@@ -1,4 +1,4 @@
-package com.digitalbank.account.security;
+package com.digitalbank.common.security;
 
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;

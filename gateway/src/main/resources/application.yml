@@ -18,6 +18,10 @@ spring:
               uri: ${ACCOUNT_SERVICE_URL:http://localhost:8081}
               predicates:
                 - Path=/api/v1/customers/**,/api/v1/accounts/**
+            - id: transfer-service
+              uri: ${TRANSFER_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/api/v1/transfers/**
 
 management:
   endpoints:

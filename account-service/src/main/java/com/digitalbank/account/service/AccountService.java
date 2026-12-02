@@ -11,6 +11,8 @@ import com.digitalbank.account.model.PostingType;
 import com.digitalbank.account.repository.AccountRepository;
 import com.digitalbank.account.repository.LedgerEntryRepository;
 import com.digitalbank.common.error.BusinessException;
+import com.digitalbank.common.messaging.TransferCommand;
+import com.digitalbank.common.messaging.TransferCommandType;
 import com.digitalbank.common.money.Money;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -93,6 +95,33 @@ public class AccountService {
         return entries.findByAccountIdOrderByCreatedAtDescIdDesc(accountId, pageable);
     }
 
+    /**
+     * Executes one step of a transfer saga. Money moves between the customer account and the
+     * bank's transit account, so between the debit and the credit step it is never "in the air":
+     * the ledger always balances.
+     *
+     * @throws BusinessException when the step must be rejected (unknown or closed account, wrong
+     *                           owner or currency, insufficient funds); nothing is changed then
+     */
+    @Transactional
+    public void applyTransferCommand(TransferCommand command) {
+        Account account = get(command.accountId());
+        if (command.type() == TransferCommandType.DEBIT && command.requiredOwner() != null
+                && (account.getCustomer() == null
+                    || !command.requiredOwner().equals(account.getCustomer().getKeycloakUserId()))) {
+            throw new BusinessException(AccountErrorCode.NOT_ACCOUNT_OWNER,
+                    "Account " + account.getNumber() + " does not belong to the transfer initiator");
+        }
+        Money amount = new Money(command.amount(), supportedCurrency(command.currency()));
+        Account transit = internalAccount("GL-TRANSIT-", amount.currency());
+        String description = "Transfer " + command.transferId();
+        switch (command.type()) {
+            case DEBIT -> ledger.transfer(PostingType.TRANSFER_DEBIT, description, account, transit, amount);
+            case CREDIT -> ledger.transfer(PostingType.TRANSFER_CREDIT, description, transit, account, amount);
+            case REFUND -> ledger.transfer(PostingType.TRANSFER_REFUND, description, transit, account, amount);
+        }
+    }
+
     private Currency supportedCurrency(String code) {
         Currency currency;
         try {
@@ -108,7 +137,11 @@ public class AccountService {
     }
 
     private Account cashAccount(Currency currency) {
-        String code = "GL-CASH-" + currency.getCurrencyCode();
+        return internalAccount("GL-CASH-", currency);
+    }
+
+    private Account internalAccount(String prefix, Currency currency) {
+        String code = prefix + currency.getCurrencyCode();
         return accounts.lockInternalAccount(code)
                 .orElseThrow(() -> new IllegalStateException("Internal account " + code + " is missing"));
     }

@@ -14,6 +14,13 @@ spring:
       ddl-auto: validate
   flyway:
     enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+    consumer:
+      group-id: account-service
+      auto-offset-reset: earliest
   security:
     oauth2:
       resourceserver:

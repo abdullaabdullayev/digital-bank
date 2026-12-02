@@ -1,6 +1,6 @@
 package com.digitalbank.account.security;
 
-import com.digitalbank.account.PostgresIntegrationTest;
+import com.digitalbank.account.IntegrationTest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,7 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Who may do what: anonymous callers, customers (own data only) and staff. */
-class AccessControlIntegrationTest extends PostgresIntegrationTest {
+class AccessControlIntegrationTest extends IntegrationTest {
 
     @Autowired
     MockMvc mvc;
