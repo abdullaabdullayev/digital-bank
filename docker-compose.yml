@@ -1,5 +1,5 @@
 # Local infrastructure for digital-bank.
-#   docker compose up -d                      -> PostgreSQL, Kafka, Redis
+#   docker compose up -d                      -> PostgreSQL, Kafka, Redis, Keycloak (http://localhost:8180)
 #   docker compose --profile tools up -d      -> also Kafka UI (http://localhost:8090)
 # Application services are added to this file as they are built.
 
@@ -68,6 +68,33 @@ services:
       retries: 20
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  keycloak:
+    # Identity provider. The digital-bank realm (roles, clients, demo users) is imported on start.
+    image: quay.io/keycloak/keycloak:26.2.5
+    restart: unless-stopped
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak_db
+      KC_DB_USERNAME: ${POSTGRES_USER:-bank}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8180}
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8180}:8080"
+    volumes:
+      - ./infra/keycloak/digital-bank-realm.json:/opt/keycloak/data/import/digital-bank-realm.json:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
 
   kafka-ui:
     image: provectuslabs/kafka-ui:v0.7.2
