@@ -1,3 +1,4 @@
 rootProject.name = 'digital-bank'
 
 include 'common'
+include 'account-service'
