@@ -1,0 +1,261 @@
+package com.digitalbank.transfer.saga;
+
+import com.digitalbank.common.messaging.Topics;
+import com.digitalbank.common.messaging.TransferCommand;
+import com.digitalbank.common.messaging.TransferCommandType;
+import com.digitalbank.common.messaging.TransferEvent;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.kafka.clients.consumer.Consumer;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.core.ConsumerFactory;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.kafka.KafkaContainer;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * The saga orchestrator against real Kafka and PostgreSQL. account-service is replaced by a small
+ * fake participant that answers every command, can be told to reject some, and delivers every
+ * answer twice to prove the orchestrator is idempotent.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@Testcontainers(disabledWithoutDocker = true)
+@Import(TransferSagaIntegrationTest.FakeAccountService.class)
+class TransferSagaIntegrationTest {
+
+    @ServiceConnection
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @ServiceConnection
+    static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.9.1");
+
+    static {
+        POSTGRES.start();
+        KAFKA.start();
+    }
+
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    ObjectMapper json;
+
+    @Autowired
+    KafkaTemplate<String, String> kafka;
+
+    @Autowired
+    ConsumerFactory<String, String> consumerFactory;
+
+    @Test
+    void successfulTransferCompletes() throws Exception {
+        UUID source = UUID.randomUUID();
+        UUID target = UUID.randomUUID();
+
+        String id = startTransfer(customer("alice"), source, target, null);
+
+        awaitStatus(id, "COMPLETED");
+        assertThat(commandsFor(id)).extracting(TransferCommand::type)
+                .containsExactly(TransferCommandType.DEBIT, TransferCommandType.CREDIT);
+        assertThat(commandsFor(id).getFirst().requiredOwner()).isEqualTo("alice");
+        assertThat(commandsFor(id).getFirst().accountId()).isEqualTo(source);
+        assertThat(commandsFor(id).get(1).accountId()).isEqualTo(target);
+    }
+
+    @Test
+    void rejectedDebitFailsTheTransfer() throws Exception {
+        UUID source = UUID.randomUUID();
+        FakeAccountService.REJECT.put(source, TransferCommandType.DEBIT);
+
+        String id = startTransfer(customer("bob"), source, UUID.randomUUID(), null);
+
+        awaitStatus(id, "FAILED");
+        mvc.perform(get("/api/v1/transfers/" + id).with(customer("bob")))
+                .andExpect(jsonPath("$.failureReason").value("REJECTED_BY_TEST"));
+        assertThat(commandsFor(id)).extracting(TransferCommand::type).containsExactly(TransferCommandType.DEBIT);
+    }
+
+    @Test
+    void rejectedCreditIsCompensated() throws Exception {
+        UUID source = UUID.randomUUID();
+        UUID target = UUID.randomUUID();
+        FakeAccountService.REJECT.put(target, TransferCommandType.CREDIT);
+
+        String id = startTransfer(teller(), source, target, null);
+
+        awaitStatus(id, "COMPENSATED");
+        List<TransferCommand> commands = commandsFor(id);
+        assertThat(commands).extracting(TransferCommand::type)
+                .containsExactly(TransferCommandType.DEBIT, TransferCommandType.CREDIT, TransferCommandType.REFUND);
+        assertThat(commands.getFirst().requiredOwner()).as("staff transfers skip the owner check").isNull();
+        assertThat(commands.get(2).accountId()).isEqualTo(source);
+    }
+
+    @Test
+    void idempotencyKeyPreventsDuplicateTransfers() throws Exception {
+        UUID source = UUID.randomUUID();
+        UUID target = UUID.randomUUID();
+        String key = "key-" + UUID.randomUUID();
+
+        String first = startTransfer(customer("carol"), source, target, key);
+        mvc.perform(post("/api/v1/transfers").with(customer("carol")).header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON).content(body(source, target, "25.00")))
+                .andExpect(status().isAccepted())
+                .andExpect(header().string("Idempotent-Replayed", "true"))
+                .andExpect(jsonPath("$.id").value(first));
+
+        mvc.perform(post("/api/v1/transfers").with(customer("carol")).header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON).content(body(source, target, "99.00")))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
+
+        awaitStatus(first, "COMPLETED");
+        assertThat(commandsFor(first)).filteredOn(c -> c.type() == TransferCommandType.DEBIT).hasSize(1);
+    }
+
+    @Test
+    void accessAndValidationRules() throws Exception {
+        UUID account = UUID.randomUUID();
+        String id = startTransfer(customer("dave"), account, UUID.randomUUID(), null);
+
+        mvc.perform(get("/api/v1/transfers/" + id)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/transfers/" + id).with(customer("mallory")))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("TRANSFER_NOT_FOUND"));
+        mvc.perform(get("/api/v1/transfers/" + id).with(teller())).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/transfers").with(customer("dave")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(id));
+
+        mvc.perform(post("/api/v1/transfers").with(customer("dave")).contentType(MediaType.APPLICATION_JSON)
+                        .content(body(account, account, "1.00")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("SAME_ACCOUNT"));
+        mvc.perform(post("/api/v1/transfers").with(customer("dave")).contentType(MediaType.APPLICATION_JSON)
+                        .content(body(account, UUID.randomUUID(), "0.001")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        mvc.perform(post("/api/v1/transfers").with(customer("dave")).header("Idempotency-Key", "bad key!")
+                        .contentType(MediaType.APPLICATION_JSON).content(body(account, UUID.randomUUID(), "1.00")))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void malformedEventGoesToDeadLetterTopic() throws Exception {
+        String poison = "garbage-" + UUID.randomUUID();
+        kafka.send(Topics.TRANSFER_EVENTS, "poison", poison).get();
+
+        try (Consumer<String, String> dlt = consumerFactory.createConsumer("dlt-" + UUID.randomUUID(), null)) {
+            dlt.subscribe(List.of(Topics.TRANSFER_EVENTS + Topics.DLT_SUFFIX));
+            List<String> values = new ArrayList<>();
+            await().atMost(Duration.ofSeconds(30)).until(() -> {
+                dlt.poll(Duration.ofMillis(500)).forEach(r -> values.add(r.value()));
+                return values.contains(poison);
+            });
+        }
+    }
+
+    private String startTransfer(RequestPostProcessor caller, UUID source, UUID target, String key) throws Exception {
+        var request = post("/api/v1/transfers").with(caller)
+                .contentType(MediaType.APPLICATION_JSON).content(body(source, target, "25.00"));
+        if (key != null) {
+            request.header("Idempotency-Key", key);
+        }
+        String response = mvc.perform(request)
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andReturn().getResponse().getContentAsString();
+        return json.readTree(response).get("id").asText();
+    }
+
+    private void awaitStatus(String id, String expected) {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+            String response = mvc.perform(get("/api/v1/transfers/" + id).with(teller()))
+                    .andReturn().getResponse().getContentAsString();
+            JsonNode transfer = json.readTree(response);
+            assertThat(transfer.get("status").asText()).isEqualTo(expected);
+        });
+    }
+
+    private static List<TransferCommand> commandsFor(String transferId) {
+        return FakeAccountService.COMMANDS.stream()
+                .filter(c -> c.transferId().toString().equals(transferId))
+                .toList();
+    }
+
+    private static String body(UUID source, UUID target, String amount) {
+        return """
+                {"sourceAccountId": "%s", "targetAccountId": "%s", "amount": %s, "currency": "AZN"}
+                """.formatted(source, target, amount);
+    }
+
+    private static RequestPostProcessor customer(String subject) {
+        return jwt().jwt(j -> j.subject(subject)).authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"));
+    }
+
+    private static RequestPostProcessor teller() {
+        return jwt().jwt(j -> j.subject("teller")).authorities(new SimpleGrantedAuthority("ROLE_TELLER"));
+    }
+
+    /** Stands in for account-service: answers each command and sends every answer twice. */
+    @TestConfiguration
+    static class FakeAccountService {
+
+        static final List<TransferCommand> COMMANDS = new CopyOnWriteArrayList<>();
+        static final Map<UUID, TransferCommandType> REJECT = new ConcurrentHashMap<>();
+        private static final Set<UUID> SEEN = ConcurrentHashMap.newKeySet();
+
+        private final KafkaTemplate<String, String> kafka;
+        private final ObjectMapper json;
+
+        FakeAccountService(KafkaTemplate<String, String> kafka, ObjectMapper json) {
+            this.kafka = kafka;
+            this.json = json;
+        }
+
+        @KafkaListener(topics = Topics.TRANSFER_COMMANDS, groupId = "fake-account-service")
+        void onCommand(String payload) throws Exception {
+            TransferCommand command = json.readValue(payload, TransferCommand.class);
+            if (!SEEN.add(command.messageId())) {
+                return;
+            }
+            COMMANDS.add(command);
+            TransferEvent event = REJECT.get(command.accountId()) == command.type()
+                    ? TransferEvent.rejected(command, "REJECTED_BY_TEST")
+                    : TransferEvent.succeeded(command);
+            String value = json.writeValueAsString(event);
+            kafka.send(Topics.TRANSFER_EVENTS, event.transferId().toString(), value).get();
+            kafka.send(Topics.TRANSFER_EVENTS, event.transferId().toString(), value).get();
+        }
+    }
+}

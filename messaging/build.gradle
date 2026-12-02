@@ -1,0 +1,14 @@
+plugins {
+    id 'java-library'
+}
+
+description = 'Reliable Kafka messaging: transactional outbox, idempotent consumers, dead-letter handling'
+
+// Exercised end to end by the Kafka integration tests of account-service and transfer-service.
+dependencies {
+    api 'org.springframework.kafka:spring-kafka'
+    api 'org.springframework:spring-jdbc'
+    api 'com.fasterxml.jackson.core:jackson-databind'
+    implementation 'org.springframework.boot:spring-boot-autoconfigure'
+    implementation 'org.slf4j:slf4j-api'
+}

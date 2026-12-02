@@ -2,7 +2,7 @@ plugins {
     id 'java-library'
 }
 
-description = 'Shared building blocks: money type and RFC 7807 error handling'
+description = 'Shared building blocks: money type, RFC 7807 errors, message contracts, resource-server security'
 
 dependencies {
     api 'org.springframework:spring-webmvc'
@@ -10,7 +10,11 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-autoconfigure'
     implementation 'org.slf4j:slf4j-api'
     compileOnly 'jakarta.servlet:jakarta.servlet-api'
+    // Only services that are resource servers have Spring Security on the classpath
+    compileOnly 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+    compileOnly 'com.fasterxml.jackson.core:jackson-databind'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-web'
     testImplementation 'org.springframework.boot:spring-boot-starter-validation'
+    testImplementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
 }

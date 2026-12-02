@@ -1,6 +1,6 @@
 package com.digitalbank.account.controller;
 
-import com.digitalbank.account.PostgresIntegrationTest;
+import com.digitalbank.account.IntegrationTest;
 import com.digitalbank.account.iban.IbanGenerator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,7 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Business behaviour of the API, called as a teller (staff). Access rules are in AccessControlIntegrationTest. */
-class AccountApiIntegrationTest extends PostgresIntegrationTest {
+class AccountApiIntegrationTest extends IntegrationTest {
 
     @Autowired
     MockMvc mvc;
