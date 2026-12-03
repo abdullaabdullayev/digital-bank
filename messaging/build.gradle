@@ -4,11 +4,20 @@ plugins {
 
 description = 'Reliable Kafka messaging: transactional outbox, idempotent consumers, dead-letter handling'
 
+ext {
+    shedlockVersion = '6.10.0'
+}
+
 // Exercised end to end by the Kafka integration tests of account-service and transfer-service.
 dependencies {
     api 'org.springframework.kafka:spring-kafka'
     api 'org.springframework:spring-jdbc'
     api 'com.fasterxml.jackson.core:jackson-databind'
+    api "net.javacrumbs.shedlock:shedlock-spring:${shedlockVersion}"
+    implementation "net.javacrumbs.shedlock:shedlock-provider-redis-spring:${shedlockVersion}"
     implementation 'org.springframework.boot:spring-boot-autoconfigure'
     implementation 'org.slf4j:slf4j-api'
+    compileOnly 'org.springframework.data:spring-data-redis'
+
+    testImplementation 'org.springframework.data:spring-data-redis'
 }

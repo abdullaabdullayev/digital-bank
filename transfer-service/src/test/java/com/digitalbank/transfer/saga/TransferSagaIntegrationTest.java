@@ -14,25 +14,34 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -44,7 +53,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The saga orchestrator against real Kafka and PostgreSQL. account-service is replaced by a small
+ * The saga orchestrator against real Kafka, PostgreSQL and Redis. account-service is replaced by a small
  * fake participant that answers every command, can be told to reject some, and delivers every
  * answer twice to prove the orchestrator is idempotent.
  */
@@ -60,9 +69,13 @@ class TransferSagaIntegrationTest {
     @ServiceConnection
     static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.9.1");
 
+    @ServiceConnection(name = "redis")
+    static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7.4-alpine").withExposedPorts(6379);
+
     static {
         POSTGRES.start();
         KAFKA.start();
+        REDIS.start();
     }
 
     @Autowired
@@ -76,6 +89,9 @@ class TransferSagaIntegrationTest {
 
     @Autowired
     ConsumerFactory<String, String> consumerFactory;
+
+    @Autowired
+    StringRedisTemplate redis;
 
     @Test
     void successfulTransferCompletes() throws Exception {
@@ -141,6 +157,53 @@ class TransferSagaIntegrationTest {
 
         awaitStatus(first, "COMPLETED");
         assertThat(commandsFor(first)).filteredOn(c -> c.type() == TransferCommandType.DEBIT).hasSize(1);
+    }
+
+    @Test
+    void concurrentRetriesWithTheSameKeyCreateOneTransfer() throws Exception {
+        UUID source = UUID.randomUUID();
+        UUID target = UUID.randomUUID();
+        String key = "burst-" + UUID.randomUUID();
+        int clients = 8;
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(clients);
+        try {
+            List<Future<MockHttpServletResponse>> calls = new ArrayList<>();
+            for (int i = 0; i < clients; i++) {
+                calls.add(pool.submit(() -> {
+                    start.await();
+                    return mvc.perform(post("/api/v1/transfers").with(customer("erin")).header("Idempotency-Key", key)
+                                    .contentType(MediaType.APPLICATION_JSON).content(body(source, target, "25.00")))
+                            .andReturn().getResponse();
+                }));
+            }
+            start.countDown();
+
+            Set<String> ids = new HashSet<>();
+            int created = 0;
+            for (Future<MockHttpServletResponse> call : calls) {
+                MockHttpServletResponse response = call.get(30, TimeUnit.SECONDS);
+                if (response.getStatus() == 409) {
+                    assertThat(json.readTree(response.getContentAsString()).get("code").asText())
+                            .isEqualTo("REQUEST_IN_PROGRESS");
+                    continue;
+                }
+                assertThat(response.getStatus()).isEqualTo(202);
+                ids.add(json.readTree(response.getContentAsString()).get("id").asText());
+                if (!"true".equals(response.getHeader("Idempotent-Replayed"))) {
+                    created++;
+                }
+            }
+            assertThat(created).as("exactly one request creates the transfer").isEqualTo(1);
+            assertThat(ids).hasSize(1);
+            String id = ids.iterator().next();
+            assertThat(redis.opsForValue().get("transfer-service:idempotency:erin:" + key)).isEqualTo(id);
+
+            awaitStatus(id, "COMPLETED");
+            assertThat(FakeAccountService.COMMANDS).filteredOn(c -> c.accountId().equals(source)).hasSize(1);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test

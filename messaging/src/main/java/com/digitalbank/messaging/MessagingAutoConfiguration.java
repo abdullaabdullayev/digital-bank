@@ -5,6 +5,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
+import net.javacrumbs.shedlock.core.LockProvider;
+import net.javacrumbs.shedlock.provider.redis.spring.RedisLockProvider;
+import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration;
 import org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration;
@@ -23,9 +30,12 @@ import org.springframework.util.backoff.ExponentialBackOff;
  * Registers the outbox, the idempotency store and the Kafka error handler in every service that
  * has both a database and Kafka. Each service creates the {@code outbox_messages} and
  * {@code processed_messages} tables in its own Flyway migrations.
+ * <p>
+ * When the service also has Redis, the outbox relay runs under a ShedLock distributed lock, so
+ * only one instance polls at a time.
  */
 @AutoConfiguration(after = {JdbcTemplateAutoConfiguration.class, KafkaAutoConfiguration.class,
-        TransactionAutoConfiguration.class})
+        TransactionAutoConfiguration.class, RedisAutoConfiguration.class})
 @ConditionalOnBean({JdbcTemplate.class, KafkaTemplate.class})
 @EnableScheduling
 public class MessagingAutoConfiguration {
@@ -62,5 +72,23 @@ public class MessagingAutoConfiguration {
         DefaultErrorHandler handler = new DefaultErrorHandler(new DeadLetterPublishingRecoverer(kafka), backOff);
         handler.addNotRetryableExceptions(JsonProcessingException.class);
         return handler;
+    }
+
+    /**
+     * Distributed lock for scheduled tasks, stored in Redis under
+     * {@code job-lock:<application name>:<task>}. Fails open: see {@link FailOpenLockProvider}.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.data.redis.connection.RedisConnectionFactory")
+    @ConditionalOnBean(type = "org.springframework.data.redis.connection.RedisConnectionFactory")
+    @EnableSchedulerLock(defaultLockAtMostFor = "PT30S")
+    static class SchedulerLockConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        LockProvider lockProvider(RedisConnectionFactory connectionFactory,
+                                  @Value("${spring.application.name:application}") String applicationName) {
+            return new FailOpenLockProvider(new RedisLockProvider(connectionFactory, applicationName));
+        }
     }
 }

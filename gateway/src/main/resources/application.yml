@@ -4,6 +4,13 @@ server:
 spring:
   application:
     name: gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:change-me-redis}
+      # fail fast: if Redis is slow or down, rate limiting is skipped instead of blocking traffic
+      timeout: 500ms
   security:
     oauth2:
       resourceserver:
@@ -14,14 +21,40 @@ spring:
       server:
         webflux:
           routes:
-            - id: account-service
-              uri: ${ACCOUNT_SERVICE_URL:http://localhost:8081}
+            # Starting a transfer moves money: a strict per-user limit. Every request costs
+            # 6 tokens and 1 token is refilled per second, so 10 transfers a minute (burst of 10).
+            - id: transfer-create
+              uri: ${TRANSFER_SERVICE_URL:http://localhost:8082}
               predicates:
-                - Path=/api/v1/customers/**,/api/v1/accounts/**
+                - Path=/api/v1/transfers
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_TRANSFER_REPLENISH:1}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_TRANSFER_BURST:60}
+                    redis-rate-limiter.requestedTokens: ${RATE_LIMIT_TRANSFER_COST:6}
             - id: transfer-service
               uri: ${TRANSFER_SERVICE_URL:http://localhost:8082}
               predicates:
                 - Path=/api/v1/transfers/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_DEFAULT_REPLENISH:20}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_DEFAULT_BURST:40}
+            - id: account-service
+              uri: ${ACCOUNT_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/v1/customers/**,/api/v1/accounts/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_DEFAULT_REPLENISH:20}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_DEFAULT_BURST:40}
 
 management:
   endpoints:
@@ -32,3 +65,7 @@ management:
     health:
       probes:
         enabled: true
+  health:
+    # Redis is optional for the gateway (rate limiting fails open), so it must not make it unhealthy
+    redis:
+      enabled: false
