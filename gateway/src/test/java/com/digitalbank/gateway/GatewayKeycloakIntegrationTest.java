@@ -13,6 +13,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -43,6 +45,10 @@ class GatewayKeycloakIntegrationTest {
     static final KeycloakContainer KEYCLOAK = new KeycloakContainer("quay.io/keycloak/keycloak:26.2.5")
             .withRealmImportFile("/digital-bank-realm.json");
 
+    @Container
+    @ServiceConnection(name = "redis")
+    static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7.4-alpine").withExposedPorts(6379);
+
     private static final Map<String, String> lastDownstreamHeaders = new ConcurrentHashMap<>();
     private static final HttpServer DOWNSTREAM = startDownstream();
 
@@ -54,6 +60,7 @@ class GatewayKeycloakIntegrationTest {
         registry.add("spring.security.oauth2.resourceserver.jwt.issuer-uri",
                 () -> KEYCLOAK.getAuthServerUrl() + "/realms/digital-bank");
         registry.add("ACCOUNT_SERVICE_URL", () -> "http://localhost:" + DOWNSTREAM.getAddress().getPort());
+        registry.add("TRANSFER_SERVICE_URL", () -> "http://localhost:" + DOWNSTREAM.getAddress().getPort());
     }
 
     @AfterAll
@@ -118,6 +125,34 @@ class GatewayKeycloakIntegrationTest {
                 .expectStatus().isUnauthorized();
 
         assertThat(lastDownstreamHeaders).isEmpty();
+    }
+
+    @Test
+    void transferCreationIsRateLimitedPerUser() throws Exception {
+        String bob = accessToken("bob", "bob");
+
+        // transfer policy: 10 per minute per user, then 429 until tokens refill
+        for (int i = 0; i < 10; i++) {
+            client.post().uri("/api/v1/transfers")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + bob)
+                    .exchange()
+                    .expectStatus().isOk()
+                    .expectHeader().exists("X-RateLimit-Remaining");
+        }
+        client.post().uri("/api/v1/transfers")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + bob)
+                .exchange()
+                .expectStatus().isEqualTo(429)
+                .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals("Retry-After", "1")
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RATE_LIMITED");
+
+        // another user has their own bucket
+        client.post().uri("/api/v1/transfers")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken("teller", "teller"))
+                .exchange()
+                .expectStatus().isOk();
     }
 
     @Test

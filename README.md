@@ -22,6 +22,7 @@ flowchart LR
     client([Client]) --> gw[API Gateway]
     gw -.token check.-> kc[(Keycloak)]
     gw -.rate limit.-> redis[(Redis)]
+    account -.profile cache.-> redis
 
     gw --> account[account-service]
     gw --> transfer[transfer-service]
@@ -46,7 +47,7 @@ flowchart LR
 | `common` | Money type, RFC 7807 errors, Kafka message contracts, shared resource-server security | ✅ |
 | `messaging` | Transactional outbox, idempotent consumers, retry and dead-letter handling | ✅ |
 | [`account-service`](#account-service) | Customers, accounts, double-entry ledger, balances | ✅ |
-| [`gateway`](#security) | Single entry point, JWT validation, request ids (Redis rate limiting in stage 4) | ✅ |
+| [`gateway`](#security) | Single entry point, JWT validation, request ids, Redis rate limiting | ✅ |
 | [`transfer-service`](#transfer-service-and-the-kafka-saga) | Transfer API, Kafka saga orchestration, idempotency keys | ✅ |
 | `exchange-rate-service` | SOAP endpoint (WSDL-first) and CBAR rate import | ⏳ |
 | `notification-service` | Kafka consumer, e-mail notifications, dead-letter replay | ⏳ |
@@ -83,7 +84,8 @@ pessimistically instead, so unrelated customers never conflict with each other. 
 |---|---|---|---|
 | `POST` | `/api/v1/customers` | Register a customer | customer (self), staff |
 | `GET` | `/api/v1/customers/me` | Own customer profile | customer |
-| `GET` | `/api/v1/customers/{id}` | Get a customer | owner, staff |
+| `GET` | `/api/v1/customers/{id}` | Get a customer (cached) | owner, staff |
+| `PUT` | `/api/v1/customers/{id}/contact` | Change name and e-mail, evicts the cache | owner, staff |
 | `GET` | `/api/v1/customers/{id}/accounts` | List a customer's accounts | owner, staff |
 | `POST` | `/api/v1/accounts` | Open an account | owner, staff |
 | `GET` | `/api/v1/accounts/{id}` | Get an account | owner, staff |
@@ -154,7 +156,9 @@ How it stays correct when things go wrong:
 - **Ownership without a synchronous call.** A customer's DEBIT command carries their login;
   account-service rejects it with `NOT_ACCOUNT_OWNER` if the source account is not theirs.
 - **Idempotency-Key header.** Retrying `POST /transfers` with the same key returns the original
-  transfer (`Idempotent-Replayed: true`); reusing a key for a different request is a `422`.
+  transfer (`Idempotent-Replayed: true`); reusing a key for a different request is a `422`, and a
+  duplicate that arrives while the first request is still running gets `409 REQUEST_IN_PROGRESS`
+  (see [Redis](#redis)).
 
 | Method | Path | Description | Who |
 |---|---|---|---|
@@ -164,6 +168,22 @@ How it stays correct when things go wrong:
 
 Only same-currency transfers are supported for now; currency conversion arrives with the SOAP
 exchange-rate service in stage 5.
+
+## Redis
+
+Redis is used only where a lost or stale value is harmless, and every use **fails open**: if Redis
+is down, the bank keeps working, just without the shortcut.
+
+| Use | Where | How | If Redis is down |
+|---|---|---|---|
+| **Rate limiting** | gateway | Token bucket per user (`RequestRateLimiter`, Lua script, atomic). Creating transfers: 10 per minute; other calls: 20/s with bursts of 40. Over the limit: `429` problem+json with `code: RATE_LIMITED` and `Retry-After` | requests are allowed |
+| **Idempotency keys** | transfer-service | `SET NX` claims the key for 30 s, then stores the transfer id for 24 h. A concurrent duplicate is stopped before it reaches the database | the database unique constraint on `(initiated_by, idempotency_key)` decides alone |
+| **Profile cache** | account-service | `@Cacheable` customer profiles, 10 min TTL, JSON of the response DTO under versioned keys `account-service:v1:<cache>::<key>`; evicted after the commit when the profile changes | reads go to PostgreSQL |
+| **Distributed lock** | `messaging` | ShedLock: only one instance of a service runs the outbox relay at a time | the relay runs without the lock; `FOR UPDATE SKIP LOCKED` still prevents double sending |
+
+**What is deliberately not cached:** balances and ledger entries. A bank must never show a stale
+balance, and reading one is a single primary-key lookup anyway. Rate limits are configurable through
+environment variables (`RATE_LIMIT_TRANSFER_*`, `RATE_LIMIT_DEFAULT_*`).
 
 ## Security
 
@@ -231,7 +251,7 @@ PostgreSQL creates one database per service on first start (`account_db`, `trans
 - [x] **Stage 1**: `account-service` with double-entry ledger, optimistic locking, OpenAPI
 - [x] **Stage 2**: Keycloak, OAuth2 resource servers, API gateway
 - [x] **Stage 3**: `transfer-service` with transactional outbox, Kafka saga, idempotent consumers, DLT
-- [ ] **Stage 4**: Redis idempotency keys, caching, rate limiting, distributed locks
+- [x] **Stage 4**: Redis idempotency keys, caching, rate limiting, distributed locks
 - [ ] **Stage 5**: SOAP `exchange-rate-service` (Spring Web Services, WSDL-first) and SOAP client
 - [ ] **Stage 6**: `notification-service`
 - [ ] **Stage 7**: Observability: Micrometer, Prometheus, Grafana, distributed tracing

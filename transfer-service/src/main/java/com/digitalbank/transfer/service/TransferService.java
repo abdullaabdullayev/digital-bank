@@ -27,11 +27,14 @@ public class TransferService {
     private final TransferRepository transfers;
     private final OutboxWriter outbox;
     private final TransactionTemplate transaction;
+    private final IdempotencyGuard idempotencyGuard;
 
-    public TransferService(TransferRepository transfers, OutboxWriter outbox, TransactionTemplate transaction) {
+    public TransferService(TransferRepository transfers, OutboxWriter outbox, TransactionTemplate transaction,
+                           IdempotencyGuard idempotencyGuard) {
         this.transfers = transfers;
         this.outbox = outbox;
         this.transaction = transaction;
+        this.idempotencyGuard = idempotencyGuard;
     }
 
     public record Result(Transfer transfer, boolean replayed) {
@@ -49,31 +52,67 @@ public class TransferService {
             throw new BusinessException(TransferErrorCode.SAME_ACCOUNT, "Source and target account must differ");
         }
         String initiator = caller.getName();
-        if (idempotencyKey != null) {
-            Optional<Transfer> existing = transfers.findByInitiatedByAndIdempotencyKey(initiator, idempotencyKey);
-            if (existing.isPresent()) {
-                return replay(existing.get(), request);
+        if (idempotencyKey == null) {
+            return new Result(store(request, caller), false);
+        }
+
+        IdempotencyGuard.Claim claim = idempotencyGuard.claim(initiator, idempotencyKey);
+        switch (claim.outcome()) {
+            case IN_PROGRESS -> throw new BusinessException(TransferErrorCode.REQUEST_IN_PROGRESS,
+                    "A request with this Idempotency-Key is still being processed; retry shortly");
+            case DONE -> {
+                Optional<Transfer> done = transfers.findById(claim.transferId());
+                if (done.isPresent()) {
+                    return replay(done.get(), request);
+                }
+            }
+            case ACQUIRED, UNAVAILABLE -> {
+                // continue below
             }
         }
-        // bank staff may move money between any accounts; a customer only from their own
-        String requiredOwner = Roles.isStaff(caller) ? null : initiator;
+        boolean claimed = claim.outcome() == IdempotencyGuard.Outcome.ACQUIRED;
+
+        Optional<Transfer> existing = transfers.findByInitiatedByAndIdempotencyKey(initiator, idempotencyKey);
+        if (existing.isPresent()) {
+            if (claimed) {
+                idempotencyGuard.complete(initiator, idempotencyKey, existing.get().getId());
+            }
+            return replay(existing.get(), request);
+        }
+        Transfer created;
         try {
-            Transfer created = transaction.execute(status -> {
-                Transfer transfer = transfers.saveAndFlush(new Transfer(request.sourceAccountId(),
-                        request.targetAccountId(), request.amount(), request.currency(), request.description(),
-                        initiator, idempotencyKey));
-                TransferCommand debit = transfer.start(requiredOwner);
-                outbox.write(Topics.TRANSFER_COMMANDS, debit.accountId().toString(), debit);
-                return transfer;
-            });
-            return new Result(created, false);
+            created = store(request, caller, idempotencyKey);
         } catch (DataIntegrityViolationException race) {
-            // two concurrent requests with the same key: the other one won
-            if (idempotencyKey == null) {
-                throw race;
-            }
+            // Redis was unavailable and a concurrent request with the same key won in the database
             return replay(transfers.findByInitiatedByAndIdempotencyKey(initiator, idempotencyKey).orElseThrow(), request);
+        } catch (RuntimeException failure) {
+            if (claimed) {
+                idempotencyGuard.release(initiator, idempotencyKey);
+            }
+            throw failure;
         }
+        if (claimed) {
+            idempotencyGuard.complete(initiator, idempotencyKey, created.getId());
+        }
+        return new Result(created, false);
+    }
+
+    private Transfer store(CreateTransferRequest request, Authentication caller) {
+        return store(request, caller, null);
+    }
+
+    /** Saves the transfer and its first command (debit) in one transaction. */
+    private Transfer store(CreateTransferRequest request, Authentication caller, String idempotencyKey) {
+        // bank staff may move money between any accounts; a customer only from their own
+        String requiredOwner = Roles.isStaff(caller) ? null : caller.getName();
+        return transaction.execute(status -> {
+            Transfer transfer = transfers.saveAndFlush(new Transfer(request.sourceAccountId(),
+                    request.targetAccountId(), request.amount(), request.currency(), request.description(),
+                    caller.getName(), idempotencyKey));
+            TransferCommand debit = transfer.start(requiredOwner);
+            outbox.write(Topics.TRANSFER_COMMANDS, debit.accountId().toString(), debit);
+            return transfer;
+        });
     }
 
     @Transactional(readOnly = true)

@@ -3,6 +3,7 @@ package com.digitalbank.account.controller;
 import com.digitalbank.account.dto.AccountResponse;
 import com.digitalbank.account.dto.CreateCustomerRequest;
 import com.digitalbank.account.dto.CustomerResponse;
+import com.digitalbank.account.dto.UpdateContactRequest;
 import com.digitalbank.account.model.Customer;
 import com.digitalbank.common.security.Roles;
 import com.digitalbank.account.service.AccountService;
@@ -16,6 +17,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -53,14 +55,21 @@ public class CustomerController {
     @PreAuthorize("hasRole('CUSTOMER')")
     @Operation(summary = "The caller's own customer profile")
     public CustomerResponse me(Authentication authentication) {
-        return CustomerResponse.from(customerService.getByKeycloakUserId(authentication.getName()));
+        return customerService.viewByLogin(authentication.getName());
     }
 
     @GetMapping("/{id}")
     @PreAuthorize("@accessGuard.canReadCustomer(#id, authentication)")
     @Operation(summary = "Get a customer")
     public CustomerResponse get(@PathVariable UUID id) {
-        return CustomerResponse.from(customerService.get(id));
+        return customerService.view(id);
+    }
+
+    @PutMapping("/{id}/contact")
+    @PreAuthorize("@accessGuard.canReadCustomer(#id, authentication)")
+    @Operation(summary = "Update name and e-mail", description = "Owner or staff; evicts the cached profile")
+    public CustomerResponse updateContact(@PathVariable UUID id, @Valid @RequestBody UpdateContactRequest request) {
+        return customerService.updateContact(id, request);
     }
 
     @GetMapping("/{id}/accounts")
