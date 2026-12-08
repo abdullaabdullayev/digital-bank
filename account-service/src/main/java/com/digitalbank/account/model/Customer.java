@@ -57,6 +57,12 @@ public class Customer {
         this.createdAt = Instant.now();
     }
 
+    public void updateContact(String firstName, String lastName, String email) {
+        this.firstName = Objects.requireNonNull(firstName);
+        this.lastName = Objects.requireNonNull(lastName);
+        this.email = Objects.requireNonNull(email).toLowerCase();
+    }
+
     public UUID getId() {
         return id;
     }
