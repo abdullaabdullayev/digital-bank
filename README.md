@@ -29,6 +29,7 @@ flowchart LR
     gw --> notification[notification-service]
 
     transfer -- SOAP --> fx[exchange-rate-service]
+    fx -.daily rates.-> cbar[(CBAR)]
     fx -.cache.-> redis
     transfer -.idempotency keys.-> redis
 
@@ -49,7 +50,8 @@ flowchart LR
 | [`account-service`](#account-service) | Customers, accounts, double-entry ledger, balances | ✅ |
 | [`gateway`](#security) | Single entry point, JWT validation, request ids, Redis rate limiting | ✅ |
 | [`transfer-service`](#transfer-service-and-the-kafka-saga) | Transfer API, Kafka saga orchestration, idempotency keys | ✅ |
-| `exchange-rate-service` | SOAP endpoint (WSDL-first) and CBAR rate import | ⏳ |
+| [`exchange-rate-service`](#exchange-rate-service-soap) | SOAP endpoint (WSDL-first), official CBAR rates | ✅ |
+| `exchange-rate-contract` | WSDL, XSD and the JAXB classes generated from them, shared by server and client | ✅ |
 | `notification-service` | Kafka consumer, e-mail notifications, dead-letter replay | ⏳ |
 
 ## Design principles
@@ -166,8 +168,49 @@ How it stays correct when things go wrong:
 | `GET` | `/api/v1/transfers/{id}` | Transfer with its saga status and failure reason | initiator, staff |
 | `GET` | `/api/v1/transfers` | List transfers, newest first | own (customer), all (staff) |
 
-Only same-currency transfers are supported for now; currency conversion arrives with the SOAP
-exchange-rate service in stage 5.
+**Cross-currency transfers.** Send `targetCurrency` when the target account has another currency.
+transfer-service prices the transfer through the SOAP exchange-rate service *before* storing it and
+fixes the rate on the transfer: the source is debited `amount` in `currency`, the target is credited
+`creditAmount` in `targetCurrency`, and a refund returns the original amount, so a rate change during
+the saga cannot create or lose money. If no rate can be obtained the request fails with
+`503 EXCHANGE_RATE_UNAVAILABLE` and nothing is stored. A wrong `targetCurrency` is caught by
+account-service (`CURRENCY_MISMATCH`) and compensated like any rejected credit.
+
+## exchange-rate-service (SOAP)
+
+A SOAP web service (Spring Web Services) on port 8083 that serves the official rates of the
+**Central Bank of Azerbaijan (CBAR)**. It is internal: only transfer-service calls it, and the
+gateway does not route to it.
+
+- **Contract first.** The [WSDL](exchange-rate-contract/src/main/resources/wsdl/exchange-rates.wsdl)
+  and its [XSD](exchange-rate-contract/src/main/resources/wsdl/exchange-rate-types.xsd) are written by
+  hand. Gradle generates the JAXB classes from the XSD (`xjc`) for both the service and its client,
+  so they cannot drift apart. Served at `/ws/exchange-rates.wsdl`.
+- **Operations:** `GetExchangeRate` (any pair, optional date), `ConvertAmount`, `ListRates`.
+- **Schema validation.** Every request and response is validated against the XSD; a request such as
+  `<sourceCurrency>usd</sourceCurrency>` or a negative amount gets a Client fault before it reaches
+  the code.
+- **Faults with codes.** Errors are SOAP faults with a machine-readable `<fx:code>` detail:
+  `UNKNOWN_CURRENCY` (Client fault) or `RATES_UNAVAILABLE` (Server fault). transfer-service maps them
+  to `422 UNSUPPORTED_CURRENCY_PAIR` and `503 EXCHANGE_RATE_UNAVAILABLE`.
+- **Rates.** CBAR publishes one XML file per day (`https://www.cbar.az/currencies/dd.MM.yyyy.xml`),
+  AZN per unit (some currencies per 100 units). Rates between two foreign currencies are cross rates
+  through AZN; conversions are computed unrounded and rounded once, half-even, to 2 decimals.
+- **Resilience.** Each day's table is cached in Redis for 6 hours, so CBAR is called about once a day.
+  If a day cannot be loaded, the latest of the previous 3 days is used and the response says which
+  day applied. The client has connect and read timeouts. The CBAR file is parsed with DOCTYPE and
+  external entities disabled (XXE protection).
+
+```bash
+curl -s -H "Content-Type: text/xml" http://localhost:8083/ws -d '
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:fx="http://digitalbank.com/fx/v1">
+  <soapenv:Body>
+    <fx:ConvertAmountRequest>
+      <fx:sourceCurrency>USD</fx:sourceCurrency><fx:targetCurrency>AZN</fx:targetCurrency><fx:amount>100.00</fx:amount>
+    </fx:ConvertAmountRequest>
+  </soapenv:Body>
+</soapenv:Envelope>'
+```
 
 ## Redis
 
@@ -239,6 +282,7 @@ docker compose --profile tools up -d   # optional: Kafka UI on http://localhost:
 ./gradlew build                 # compile and run all tests
 ./gradlew :account-service:bootRun   # API docs: http://localhost:8081/swagger-ui.html
 ./gradlew :transfer-service:bootRun  # http://localhost:8082/swagger-ui.html
+./gradlew :exchange-rate-service:bootRun  # SOAP: http://localhost:8083/ws/exchange-rates.wsdl
 ./gradlew :gateway:bootRun           # public entry point: http://localhost:8080
 ```
 
@@ -252,7 +296,7 @@ PostgreSQL creates one database per service on first start (`account_db`, `trans
 - [x] **Stage 2**: Keycloak, OAuth2 resource servers, API gateway
 - [x] **Stage 3**: `transfer-service` with transactional outbox, Kafka saga, idempotent consumers, DLT
 - [x] **Stage 4**: Redis idempotency keys, caching, rate limiting, distributed locks
-- [ ] **Stage 5**: SOAP `exchange-rate-service` (Spring Web Services, WSDL-first) and SOAP client
+- [x] **Stage 5**: SOAP `exchange-rate-service` (Spring Web Services, WSDL-first) and SOAP client
 - [ ] **Stage 6**: `notification-service`
 - [ ] **Stage 7**: Observability: Micrometer, Prometheus, Grafana, distributed tracing
 - [ ] **Stage 8**: Kubernetes manifests with Kustomize, probes, HPA, local `kind` cluster

@@ -5,6 +5,7 @@ import com.digitalbank.common.messaging.Topics;
 import com.digitalbank.common.messaging.TransferCommand;
 import com.digitalbank.common.security.Roles;
 import com.digitalbank.messaging.OutboxWriter;
+import com.digitalbank.transfer.client.ExchangeRateClient;
 import com.digitalbank.transfer.dto.CreateTransferRequest;
 import com.digitalbank.transfer.exception.TransferErrorCode;
 import com.digitalbank.transfer.model.Transfer;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -28,13 +30,15 @@ public class TransferService {
     private final OutboxWriter outbox;
     private final TransactionTemplate transaction;
     private final IdempotencyGuard idempotencyGuard;
+    private final ExchangeRateClient exchangeRates;
 
     public TransferService(TransferRepository transfers, OutboxWriter outbox, TransactionTemplate transaction,
-                           IdempotencyGuard idempotencyGuard) {
+                           IdempotencyGuard idempotencyGuard, ExchangeRateClient exchangeRates) {
         this.transfers = transfers;
         this.outbox = outbox;
         this.transaction = transaction;
         this.idempotencyGuard = idempotencyGuard;
+        this.exchangeRates = exchangeRates;
     }
 
     public record Result(Transfer transfer, boolean replayed) {
@@ -46,6 +50,9 @@ public class TransferService {
      * <p>
      * With an {@code Idempotency-Key}, a retried request returns the original transfer instead of
      * moving money twice. Reusing a key for a different request is an error.
+     * <p>
+     * A cross-currency transfer is priced first, through the SOAP exchange-rate service; if no
+     * rate can be obtained nothing is stored and the caller gets {@code 503}.
      */
     public Result create(CreateTransferRequest request, Authentication caller, String idempotencyKey) {
         if (request.sourceAccountId().equals(request.targetAccountId())) {
@@ -101,14 +108,23 @@ public class TransferService {
         return store(request, caller, null);
     }
 
-    /** Saves the transfer and its first command (debit) in one transaction. */
+    /** Prices the transfer (outside any transaction), then saves it with its first command (debit). */
     private Transfer store(CreateTransferRequest request, Authentication caller, String idempotencyKey) {
+        String source = request.sourceCurrencyCode();
+        String target = request.targetCurrencyCode();
+        BigDecimal creditAmount = request.amount();
+        BigDecimal rate = null;
+        if (!source.equals(target)) {
+            ExchangeRateClient.Conversion conversion = exchangeRates.convert(source, target, request.amount());
+            creditAmount = conversion.targetAmount();
+            rate = conversion.rate();
+        }
+        Transfer priced = new Transfer(request.sourceAccountId(), request.targetAccountId(), request.amount(),
+                source, creditAmount, target, rate, request.description(), caller.getName(), idempotencyKey);
         // bank staff may move money between any accounts; a customer only from their own
         String requiredOwner = Roles.isStaff(caller) ? null : caller.getName();
         return transaction.execute(status -> {
-            Transfer transfer = transfers.saveAndFlush(new Transfer(request.sourceAccountId(),
-                    request.targetAccountId(), request.amount(), request.currency(), request.description(),
-                    caller.getName(), idempotencyKey));
+            Transfer transfer = transfers.saveAndFlush(priced);
             TransferCommand debit = transfer.start(requiredOwner);
             outbox.write(Topics.TRANSFER_COMMANDS, debit.accountId().toString(), debit);
             return transfer;
@@ -135,7 +151,8 @@ public class TransferService {
         boolean sameRequest = existing.getSourceAccountId().equals(request.sourceAccountId())
                 && existing.getTargetAccountId().equals(request.targetAccountId())
                 && existing.getAmount().compareTo(request.amount()) == 0
-                && existing.getCurrency().equalsIgnoreCase(request.currency());
+                && existing.getCurrency().equals(request.sourceCurrencyCode())
+                && existing.getCreditCurrency().equals(request.targetCurrencyCode());
         if (!sameRequest) {
             throw new BusinessException(TransferErrorCode.IDEMPOTENCY_KEY_REUSED,
                     "This Idempotency-Key was already used for a different transfer");

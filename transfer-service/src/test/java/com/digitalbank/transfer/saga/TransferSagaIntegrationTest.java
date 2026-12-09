@@ -4,6 +4,9 @@ import com.digitalbank.common.messaging.Topics;
 import com.digitalbank.common.messaging.TransferCommand;
 import com.digitalbank.common.messaging.TransferCommandType;
 import com.digitalbank.common.messaging.TransferEvent;
+import com.digitalbank.common.error.BusinessException;
+import com.digitalbank.transfer.client.ExchangeRateClient;
+import com.digitalbank.transfer.exception.TransferErrorCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -17,6 +20,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -28,7 +32,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
 
+import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -45,6 +51,9 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -93,6 +102,9 @@ class TransferSagaIntegrationTest {
     @Autowired
     StringRedisTemplate redis;
 
+    @MockitoBean
+    ExchangeRateClient exchangeRates;
+
     @Test
     void successfulTransferCompletes() throws Exception {
         UUID source = UUID.randomUUID();
@@ -106,6 +118,68 @@ class TransferSagaIntegrationTest {
         assertThat(commandsFor(id).getFirst().requiredOwner()).isEqualTo("alice");
         assertThat(commandsFor(id).getFirst().accountId()).isEqualTo(source);
         assertThat(commandsFor(id).get(1).accountId()).isEqualTo(target);
+    }
+
+    @Test
+    void sameCurrencyTransferDoesNotCallTheRateService() throws Exception {
+        String id = startTransfer(customer("frank"), UUID.randomUUID(), UUID.randomUUID(), null);
+
+        mvc.perform(get("/api/v1/transfers/" + id).with(customer("frank")))
+                .andExpect(jsonPath("$.creditAmount").value(25.00))
+                .andExpect(jsonPath("$.creditCurrency").value("AZN"))
+                .andExpect(jsonPath("$.exchangeRate").doesNotExist());
+        verifyNoInteractions(exchangeRates);
+    }
+
+    @Test
+    void crossCurrencyTransferCreditsTheConvertedAmount() throws Exception {
+        UUID source = UUID.randomUUID();
+        UUID target = UUID.randomUUID();
+        when(exchangeRates.convert("USD", "AZN", new BigDecimal("100.00")))
+                .thenReturn(new ExchangeRateClient.Conversion(new BigDecimal("170.00"), new BigDecimal("1.700000"),
+                        LocalDate.of(2026, 12, 9)));
+
+        String response = mvc.perform(post("/api/v1/transfers").with(customer("grace"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sourceAccountId": "%s", "targetAccountId": "%s", "amount": 100.00,
+                                 "currency": "usd", "targetCurrency": "AZN"}
+                                """.formatted(source, target)))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.currency").value("USD"))
+                .andExpect(jsonPath("$.creditAmount").value(170.00))
+                .andExpect(jsonPath("$.creditCurrency").value("AZN"))
+                .andExpect(jsonPath("$.exchangeRate").value(1.7))
+                .andReturn().getResponse().getContentAsString();
+        String id = json.readTree(response).get("id").asText();
+
+        awaitStatus(id, "COMPLETED");
+        List<TransferCommand> commands = commandsFor(id);
+        assertThat(commands.get(0).amount()).isEqualByComparingTo("100.00");
+        assertThat(commands.get(0).currency()).isEqualTo("USD");
+        assertThat(commands.get(1).amount()).isEqualByComparingTo("170.00");
+        assertThat(commands.get(1).currency()).isEqualTo("AZN");
+    }
+
+    @Test
+    void transferIsRefusedWhenNoRateCanBeObtained() throws Exception {
+        UUID source = UUID.randomUUID();
+        when(exchangeRates.convert(any(), any(), any())).thenThrow(new BusinessException(
+                TransferErrorCode.EXCHANGE_RATE_UNAVAILABLE, "Exchange rates are temporarily unavailable"));
+
+        mvc.perform(post("/api/v1/transfers").with(customer("heidi")).header("Idempotency-Key", "fx-" + source)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sourceAccountId": "%s", "targetAccountId": "%s", "amount": 10.00,
+                                 "currency": "EUR", "targetCurrency": "AZN"}
+                                """.formatted(source, UUID.randomUUID())))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("EXCHANGE_RATE_UNAVAILABLE"));
+
+        mvc.perform(get("/api/v1/transfers").with(customer("heidi")))
+                .andExpect(jsonPath("$.totalElements").value(0));
+        assertThat(redis.hasKey("transfer-service:idempotency:heidi:fx-" + source))
+                .as("the key is released so the client can retry").isFalse();
     }
 
     @Test

@@ -4,6 +4,9 @@ server:
 spring:
   application:
     name: transfer-service
+  autoconfigure:
+    # SOAP client only: this service exposes no SOAP endpoints
+    exclude: org.springframework.boot.autoconfigure.webservices.WebServicesAutoConfiguration
   datasource:
     url: ${TRANSFER_DB_URL:jdbc:postgresql://localhost:5432/transfer_db}
     username: ${POSTGRES_USER:bank}
@@ -35,6 +38,13 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/digital-bank}
+
+bank:
+  exchange-rate:
+    # SOAP endpoint of exchange-rate-service
+    url: ${EXCHANGE_RATE_SERVICE_URL:http://localhost:8083/ws}
+    connect-timeout: 2s
+    read-timeout: 5s
 
 management:
   endpoints:

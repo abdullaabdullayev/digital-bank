@@ -37,6 +37,30 @@ class TransferTest {
     }
 
     @Test
+    void crossCurrencyCreditsTheConvertedAmountAndRefundsTheOriginal() {
+        Transfer transfer = new Transfer(source, target, new BigDecimal("100.00"), "usd",
+                new BigDecimal("170.00"), "azn", new BigDecimal("1.700000"), null, "alice", null);
+        TransferCommand debit = transfer.start(null);
+        assertThat(debit.amount()).isEqualByComparingTo("100.00");
+        assertThat(debit.currency()).isEqualTo("USD");
+
+        TransferCommand credit = transfer.apply(TransferEvent.succeeded(debit)).orElseThrow();
+        assertThat(credit.amount()).isEqualByComparingTo("170.00");
+        assertThat(credit.currency()).isEqualTo("AZN");
+
+        TransferCommand refund = transfer.apply(TransferEvent.rejected(credit, "CURRENCY_MISMATCH")).orElseThrow();
+        assertThat(refund.amount()).isEqualByComparingTo("100.00");
+        assertThat(refund.currency()).isEqualTo("USD");
+        assertThat(transfer.isCrossCurrency()).isTrue();
+    }
+
+    @Test
+    void conversionWithoutRateIsRejected() {
+        assertThatThrownBy(() -> new Transfer(source, target, BigDecimal.TEN, "USD", BigDecimal.TEN, "AZN", null,
+                null, "u", null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void rejectedDebitFailsWithoutFurtherSteps() {
         Transfer transfer = newTransfer();
         TransferCommand debit = transfer.start(null);
