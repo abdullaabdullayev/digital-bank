@@ -44,6 +44,17 @@ public class Transfer {
     @Column(nullable = false, length = 3)
     private String currency;
 
+    /** What the target account receives; equals amount and currency for a same-currency transfer. */
+    @Column(name = "credit_amount", nullable = false, precision = 19, scale = 2)
+    private BigDecimal creditAmount;
+
+    @Column(name = "credit_currency", nullable = false, length = 3)
+    private String creditCurrency;
+
+    /** 1 unit of {@code currency} in {@code creditCurrency}, fixed when the transfer is created; null if no conversion. */
+    @Column(name = "exchange_rate", precision = 19, scale = 6)
+    private BigDecimal exchangeRate;
+
     @Column(length = 140)
     private String description;
 
@@ -75,7 +86,20 @@ public class Transfer {
         // for JPA
     }
 
+    /** Same-currency transfer. */
     public Transfer(UUID sourceAccountId, UUID targetAccountId, BigDecimal amount, String currency,
+                    String description, String initiatedBy, String idempotencyKey) {
+        this(sourceAccountId, targetAccountId, amount, currency, amount, currency, null,
+                description, initiatedBy, idempotencyKey);
+    }
+
+    /**
+     * Transfer that may convert: the source is debited {@code amount} in {@code currency}, the
+     * target is credited {@code creditAmount} in {@code creditCurrency}. The rate is fixed here,
+     * so a later rate change cannot alter a running saga or its refund.
+     */
+    public Transfer(UUID sourceAccountId, UUID targetAccountId, BigDecimal amount, String currency,
+                    BigDecimal creditAmount, String creditCurrency, BigDecimal exchangeRate,
                     String description, String initiatedBy, String idempotencyKey) {
         if (Objects.equals(sourceAccountId, targetAccountId)) {
             throw new IllegalArgumentException("Source and target account must differ");
@@ -88,6 +112,15 @@ public class Transfer {
         this.targetAccountId = Objects.requireNonNull(targetAccountId);
         this.amount = amount;
         this.currency = currency.toUpperCase();
+        if (creditAmount == null || creditAmount.signum() <= 0) {
+            throw new IllegalArgumentException("Credit amount must be positive");
+        }
+        this.creditAmount = creditAmount;
+        this.creditCurrency = creditCurrency.toUpperCase();
+        if (!this.currency.equals(this.creditCurrency) && exchangeRate == null) {
+            throw new IllegalArgumentException("A conversion needs an exchange rate");
+        }
+        this.exchangeRate = exchangeRate;
         this.description = description;
         this.initiatedBy = Objects.requireNonNull(initiatedBy);
         this.idempotencyKey = idempotencyKey;
@@ -116,7 +149,8 @@ public class Transfer {
                 requireStatus(TransferStatus.PENDING);
                 if (event.succeeded()) {
                     moveTo(TransferStatus.DEBITED);
-                    yield command(TransferCommandType.CREDIT, targetAccountId, null);
+                    yield TransferCommand.of(id, TransferCommandType.CREDIT, targetAccountId, creditAmount,
+                            creditCurrency, null);
                 }
                 fail(TransferStatus.FAILED, event.reasonCode());
                 yield null;
@@ -144,6 +178,7 @@ public class Transfer {
         return Optional.ofNullable(next);
     }
 
+    /** Debit and refund move the source amount in the source currency. */
     private TransferCommand command(TransferCommandType type, UUID accountId, String requiredOwner) {
         return TransferCommand.of(id, type, accountId, amount, currency, requiredOwner);
     }
@@ -182,6 +217,22 @@ public class Transfer {
 
     public String getCurrency() {
         return currency;
+    }
+
+    public BigDecimal getCreditAmount() {
+        return creditAmount;
+    }
+
+    public String getCreditCurrency() {
+        return creditCurrency;
+    }
+
+    public BigDecimal getExchangeRate() {
+        return exchangeRate;
+    }
+
+    public boolean isCrossCurrency() {
+        return !currency.equals(creditCurrency);
     }
 
     public String getDescription() {

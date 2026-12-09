@@ -1,0 +1,40 @@
+server:
+  port: ${SERVER_PORT:8083}
+
+spring:
+  application:
+    name: exchange-rate-service
+  webservices:
+    path: /ws
+    # serves the hand-written WSDL and its XSD: /ws/exchange-rates.wsdl, /ws/exchange-rate-types.xsd
+    wsdl-locations: classpath:/wsdl
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:change-me-redis}
+      timeout: 500ms
+      repositories:
+        enabled: false
+
+bank:
+  cbar:
+    # daily rates of the Central Bank of Azerbaijan: <base-url>/dd.MM.yyyy.xml
+    base-url: ${CBAR_BASE_URL:https://www.cbar.az/currencies}
+    connect-timeout: 2s
+    read-timeout: 5s
+    # days to look back when the rates of the requested day cannot be loaded
+    fallback-days: 3
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: false

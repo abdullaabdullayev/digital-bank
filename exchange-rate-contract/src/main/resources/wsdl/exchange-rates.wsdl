@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by hand (WSDL first); served at /ws/exchange-rates.wsdl -->
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+                  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+                  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                  xmlns:fx="http://digitalbank.com/fx/v1"
+                  targetNamespace="http://digitalbank.com/fx/v1"
+                  name="ExchangeRates">
+
+    <wsdl:types>
+        <xs:schema>
+            <xs:import namespace="http://digitalbank.com/fx/v1" schemaLocation="exchange-rate-types.xsd"/>
+        </xs:schema>
+    </wsdl:types>
+
+    <wsdl:message name="GetExchangeRateRequest">
+        <wsdl:part name="body" element="fx:GetExchangeRateRequest"/>
+    </wsdl:message>
+    <wsdl:message name="GetExchangeRateResponse">
+        <wsdl:part name="body" element="fx:GetExchangeRateResponse"/>
+    </wsdl:message>
+    <wsdl:message name="ConvertAmountRequest">
+        <wsdl:part name="body" element="fx:ConvertAmountRequest"/>
+    </wsdl:message>
+    <wsdl:message name="ConvertAmountResponse">
+        <wsdl:part name="body" element="fx:ConvertAmountResponse"/>
+    </wsdl:message>
+    <wsdl:message name="ListRatesRequest">
+        <wsdl:part name="body" element="fx:ListRatesRequest"/>
+    </wsdl:message>
+    <wsdl:message name="ListRatesResponse">
+        <wsdl:part name="body" element="fx:ListRatesResponse"/>
+    </wsdl:message>
+
+    <wsdl:portType name="ExchangeRatesPort">
+        <wsdl:operation name="GetExchangeRate">
+            <wsdl:input message="fx:GetExchangeRateRequest"/>
+            <wsdl:output message="fx:GetExchangeRateResponse"/>
+        </wsdl:operation>
+        <wsdl:operation name="ConvertAmount">
+            <wsdl:input message="fx:ConvertAmountRequest"/>
+            <wsdl:output message="fx:ConvertAmountResponse"/>
+        </wsdl:operation>
+        <wsdl:operation name="ListRates">
+            <wsdl:input message="fx:ListRatesRequest"/>
+            <wsdl:output message="fx:ListRatesResponse"/>
+        </wsdl:operation>
+    </wsdl:portType>
+
+    <wsdl:binding name="ExchangeRatesSoap11" type="fx:ExchangeRatesPort">
+        <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+        <wsdl:operation name="GetExchangeRate">
+            <soap:operation soapAction=""/>
+            <wsdl:input><soap:body use="literal"/></wsdl:input>
+            <wsdl:output><soap:body use="literal"/></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="ConvertAmount">
+            <soap:operation soapAction=""/>
+            <wsdl:input><soap:body use="literal"/></wsdl:input>
+            <wsdl:output><soap:body use="literal"/></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="ListRates">
+            <soap:operation soapAction=""/>
+            <wsdl:input><soap:body use="literal"/></wsdl:input>
+            <wsdl:output><soap:body use="literal"/></wsdl:output>
+        </wsdl:operation>
+    </wsdl:binding>
+
+    <wsdl:service name="ExchangeRatesService">
+        <wsdl:port name="ExchangeRatesSoap11" binding="fx:ExchangeRatesSoap11">
+            <soap:address location="http://localhost:8083/ws"/>
+        </wsdl:port>
+    </wsdl:service>
+</wsdl:definitions>

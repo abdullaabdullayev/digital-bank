@@ -1,0 +1,37 @@
+plugins {
+    id 'java-library'
+}
+
+description = 'SOAP contract of exchange-rate-service: WSDL, XSD and the JAXB classes generated from it'
+
+configurations {
+    xjc
+}
+
+dependencies {
+    api 'jakarta.xml.bind:jakarta.xml.bind-api'
+    runtimeOnly 'org.glassfish.jaxb:jaxb-runtime'
+    xjc 'org.glassfish.jaxb:jaxb-xjc'
+    xjc 'org.glassfish.jaxb:jaxb-runtime'
+}
+
+def schema = file('src/main/resources/wsdl/exchange-rate-types.xsd')
+def generated = layout.buildDirectory.dir('generated/sources/xjc/java')
+
+// Contract first: the XSD is the source of truth, Java classes are generated from it on every build.
+def xjc = tasks.register('xjc', JavaExec) {
+    description = 'Generates JAXB classes from the exchange-rate XSD'
+    inputs.file(schema)
+    outputs.dir(generated)
+    classpath = configurations.xjc
+    mainClass = 'com.sun.tools.xjc.XJCFacade'
+    args '-d', generated.get().asFile.path, '-p', 'com.digitalbank.fx.contract',
+            '-no-header', '-encoding', 'UTF-8', '-quiet', schema.path
+    doFirst {
+        def dir = generated.get().asFile
+        project.delete(dir)
+        dir.mkdirs()
+    }
+}
+
+sourceSets.main.java.srcDir(files(generated).builtBy(xjc))

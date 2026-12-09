@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ValCurs Date="05.12.2026" Name="05 dekabr 2026-ci il üçün AZN məzənnələri">
+    <ValType Type="Xarici valyutalar">
+        <Valute Code="USD"><Nominal>1</Nominal><Name>1 ABŞ dolları</Name><Value>1.7</Value></Valute>
+        <Valute Code="EUR"><Nominal>1</Nominal><Name>1 Avro</Name><Value>1.8200</Value></Valute>
+    </ValType>
+</ValCurs>
