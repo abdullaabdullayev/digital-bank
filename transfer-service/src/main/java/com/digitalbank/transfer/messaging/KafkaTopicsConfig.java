@@ -16,7 +16,8 @@ public class KafkaTopicsConfig {
         return new KafkaAdmin.NewTopics(
                 topic(Topics.TRANSFER_EVENTS),
                 topic(Topics.TRANSFER_EVENTS + Topics.DLT_SUFFIX),
-                topic(Topics.TRANSFER_COMMANDS));
+                topic(Topics.TRANSFER_COMMANDS),
+                topic(Topics.TRANSFER_LIFECYCLE));
     }
 
     private static NewTopic topic(String name) {

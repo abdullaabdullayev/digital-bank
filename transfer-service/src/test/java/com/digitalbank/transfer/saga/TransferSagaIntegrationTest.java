@@ -4,6 +4,7 @@ import com.digitalbank.common.messaging.Topics;
 import com.digitalbank.common.messaging.TransferCommand;
 import com.digitalbank.common.messaging.TransferCommandType;
 import com.digitalbank.common.messaging.TransferEvent;
+import com.digitalbank.common.messaging.TransferLifecycleEvent;
 import com.digitalbank.common.error.BusinessException;
 import com.digitalbank.transfer.client.ExchangeRateClient;
 import com.digitalbank.transfer.exception.TransferErrorCode;
@@ -118,6 +119,11 @@ class TransferSagaIntegrationTest {
         assertThat(commandsFor(id).getFirst().requiredOwner()).isEqualTo("alice");
         assertThat(commandsFor(id).getFirst().accountId()).isEqualTo(source);
         assertThat(commandsFor(id).get(1).accountId()).isEqualTo(target);
+
+        TransferLifecycleEvent outcome = lifecycleEventOf(id);
+        assertThat(outcome.status()).isEqualTo("COMPLETED");
+        assertThat(outcome.initiatedBy()).isEqualTo("alice");
+        assertThat(outcome.amount()).isEqualByComparingTo("25.00");
     }
 
     @Test
@@ -209,6 +215,10 @@ class TransferSagaIntegrationTest {
                 .containsExactly(TransferCommandType.DEBIT, TransferCommandType.CREDIT, TransferCommandType.REFUND);
         assertThat(commands.getFirst().requiredOwner()).as("staff transfers skip the owner check").isNull();
         assertThat(commands.get(2).accountId()).isEqualTo(source);
+
+        TransferLifecycleEvent outcome = lifecycleEventOf(id);
+        assertThat(outcome.status()).isEqualTo("COMPENSATED");
+        assertThat(outcome.failureReason()).isEqualTo("REJECTED_BY_TEST");
     }
 
     @Test
@@ -333,6 +343,24 @@ class TransferSagaIntegrationTest {
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andReturn().getResponse().getContentAsString();
         return json.readTree(response).get("id").asText();
+    }
+
+    /** The final outcome published on transfer.lifecycle for notification-service. */
+    private TransferLifecycleEvent lifecycleEventOf(String transferId) {
+        try (Consumer<String, String> consumer = consumerFactory.createConsumer("lifecycle-" + UUID.randomUUID(), null)) {
+            consumer.subscribe(List.of(Topics.TRANSFER_LIFECYCLE));
+            List<TransferLifecycleEvent> found = new ArrayList<>();
+            await().atMost(Duration.ofSeconds(30)).until(() -> {
+                for (var record : consumer.poll(Duration.ofMillis(500))) {
+                    TransferLifecycleEvent event = json.readValue(record.value(), TransferLifecycleEvent.class);
+                    if (event.transferId().toString().equals(transferId)) {
+                        found.add(event);
+                    }
+                }
+                return !found.isEmpty();
+            });
+            return found.getFirst();
+        }
     }
 
     private void awaitStatus(String id, String expected) {

@@ -3,6 +3,7 @@ package com.digitalbank.transfer.model;
 import com.digitalbank.common.messaging.TransferCommand;
 import com.digitalbank.common.messaging.TransferCommandType;
 import com.digitalbank.common.messaging.TransferEvent;
+import com.digitalbank.common.messaging.TransferLifecycleEvent;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -176,6 +177,15 @@ public class Transfer {
             }
         };
         return Optional.ofNullable(next);
+    }
+
+    /** The final outcome, for services outside the saga; only valid once the saga has ended. */
+    public TransferLifecycleEvent outcome() {
+        if (!status.isFinal()) {
+            throw new IllegalStateException("Transfer " + id + " is still " + status);
+        }
+        return TransferLifecycleEvent.of(id, status.name(), initiatedBy, sourceAccountId, targetAccountId,
+                amount, currency, creditAmount, creditCurrency, failureReason);
     }
 
     /** Debit and refund move the source amount in the source currency. */

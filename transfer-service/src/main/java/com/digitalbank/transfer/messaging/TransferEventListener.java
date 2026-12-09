@@ -21,6 +21,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>
  * The idempotency mark, the new transfer state and the next command (in the outbox) are stored
  * in one transaction, so a crash at any point either keeps everything or redoes everything.
+ * When the saga ends, a {@link com.digitalbank.common.messaging.TransferLifecycleEvent} is
+ * published as well, for services outside the saga.
  */
 @Component
 public class TransferEventListener {
@@ -62,6 +64,10 @@ public class TransferEventListener {
             } catch (IllegalTransitionException ex) {
                 log.warn("Ignoring out-of-order event {}: {}", event.messageId(), ex.getMessage());
                 return;
+            }
+            if (transfer.getStatus().isFinal()) {
+                // in the same transaction: the outcome is announced exactly when it is stored
+                outbox.write(Topics.TRANSFER_LIFECYCLE, transfer.getId().toString(), transfer.outcome());
             }
             if (transfer.getStatus() == TransferStatus.COMPENSATION_FAILED) {
                 log.error("Transfer {} could not be compensated ({}); manual action required",
