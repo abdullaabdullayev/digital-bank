@@ -258,6 +258,44 @@ is down, the bank keeps working, just without the shortcut.
 balance, and reading one is a single primary-key lookup anyway. Rate limits are configurable through
 environment variables (`RATE_LIMIT_TRANSFER_*`, `RATE_LIMIT_DEFAULT_*`).
 
+## Observability
+
+Every service exposes Prometheus metrics at `/actuator/prometheus` and creates OpenTelemetry traces
+(Micrometer Tracing), exported over OTLP to Grafana Tempo.
+
+- **One trace across services, Kafka and the outbox.** Kafka observation puts the trace context in
+  record headers. The outbox would normally break the trace, because the relay publishes later on
+  another thread. So the writer stores the W3C `traceparent` with the message, and the relay
+  continues that trace when it sends
+  ([`OutboxTracing`](messaging/src/main/java/com/digitalbank/messaging/OutboxTracing.java)).
+  A transfer is then one trace: `POST /transfers` → outbox → `transfer.commands` →
+  account-service → `transfer.events` → saga → `transfer.lifecycle` → notification-service.
+- **Logs carry the trace id** (`[transfer-service] [traceId-spanId]`), so a log line leads to its trace.
+- **Business metrics,** not only technical ones:
+
+| Metric | Meaning |
+|---|---|
+| `bank_transfers_started_total{cross_currency}` | transfers accepted |
+| `bank_transfers_finished_total{status, cross_currency}` | final outcomes; `COMPENSATION_FAILED` must stay 0 |
+| `bank_transfer_duration_seconds` | saga time from creation to the final state (histogram) |
+| `bank_outbox_pending{application}` | messages written but not yet sent to Kafka |
+| `bank_kafka_dead_letters_total{topic}` | records moved to a dead-letter topic |
+| `bank_cbar_requests_total{outcome}` | official rate downloads, success or failure |
+| `bank_notifications_created_total{type}` | inbox messages created |
+
+- **Counted after commit:** transfer metrics are recorded only when the transaction commits, so a
+  rolled-back step is never counted.
+- **Alerts** ([`alerts.yml`](infra/observability/alerts.yml)): a transfer that needs manual action,
+  a growing outbox, dead letters, a 5xx rate above 5%, CBAR unavailable, a service down.
+- **Dashboard** ([`digital-bank-overview.json`](infra/observability/grafana/dashboards/digital-bank-overview.json)),
+  provisioned automatically. It shows outcomes, saga latency, outbox and dead letters, request rate,
+  p95 latency, 5xx and JVM heap. Latency exemplars link straight to the trace in Tempo.
+
+```bash
+docker compose --profile observability up -d   # Prometheus :9090, Grafana :3000 (admin / GRAFANA_ADMIN_PASSWORD), Tempo :3200
+export MANAGEMENT_OTLP_TRACING_ENDPOINT=http://localhost:4318/v1/traces   # before bootRun, to export traces
+```
+
 ## Security
 
 Authentication is delegated to **Keycloak** (OpenID Connect). The `digital-bank` realm, with its
@@ -309,6 +347,7 @@ Prerequisites: JDK 21 and Docker.
 cp .env.example .env            # set the passwords
 docker compose up -d            # PostgreSQL, Kafka (KRaft), Redis, Keycloak (http://localhost:8180)
 docker compose --profile tools up -d   # optional: Kafka UI on http://localhost:8090
+docker compose --profile observability up -d   # optional: Prometheus, Grafana, Tempo (see Observability)
 ./gradlew build                 # compile and run all tests
 ./gradlew :account-service:bootRun   # API docs: http://localhost:8081/swagger-ui.html
 ./gradlew :transfer-service:bootRun  # http://localhost:8082/swagger-ui.html
@@ -329,7 +368,7 @@ PostgreSQL creates one database per service on first start (`account_db`, `trans
 - [x] **Stage 4**: Redis idempotency keys, caching, rate limiting, distributed locks
 - [x] **Stage 5**: SOAP `exchange-rate-service` (Spring Web Services, WSDL-first) and SOAP client
 - [x] **Stage 6**: `notification-service`
-- [ ] **Stage 7**: Observability: Micrometer, Prometheus, Grafana, distributed tracing
+- [x] **Stage 7**: Observability: Micrometer, Prometheus, Grafana, distributed tracing
 - [ ] **Stage 8**: Kubernetes manifests with Kustomize, probes, HPA, local `kind` cluster
 - [ ] **Stage 9**: Design-decision notes and Postman collection
 
@@ -337,4 +376,5 @@ PostgreSQL creates one database per service on first start (`account_db`, `trans
 
 Java 21 · Spring Boot 3.5 · Spring Cloud 2025.0 · Spring Web Services · Spring Kafka ·
 Spring Data JPA / Redis · PostgreSQL 16 · Flyway · Apache Kafka 3.9 (KRaft) · Redis 7 · Keycloak ·
+Micrometer · OpenTelemetry · Prometheus · Grafana · Tempo ·
 JUnit 5 · Testcontainers · Gradle · Docker Compose · Kubernetes

@@ -31,9 +31,12 @@ public class TransferService {
     private final TransactionTemplate transaction;
     private final IdempotencyGuard idempotencyGuard;
     private final ExchangeRateClient exchangeRates;
+    private final TransferMetrics metrics;
 
     public TransferService(TransferRepository transfers, OutboxWriter outbox, TransactionTemplate transaction,
-                           IdempotencyGuard idempotencyGuard, ExchangeRateClient exchangeRates) {
+                           IdempotencyGuard idempotencyGuard, ExchangeRateClient exchangeRates,
+                           TransferMetrics metrics) {
+        this.metrics = metrics;
         this.transfers = transfers;
         this.outbox = outbox;
         this.transaction = transaction;
@@ -127,6 +130,7 @@ public class TransferService {
             Transfer transfer = transfers.saveAndFlush(priced);
             TransferCommand debit = transfer.start(requiredOwner);
             outbox.write(Topics.TRANSFER_COMMANDS, debit.accountId().toString(), debit);
+            metrics.started(transfer);
             return transfer;
         });
     }
