@@ -33,10 +33,11 @@ flowchart LR
     fx -.cache.-> redis
     transfer -.idempotency keys.-> redis
 
-    transfer -- transfer.requested --> kafka{{Kafka}}
-    kafka -- debit / credit commands --> account
-    account -- transfer.completed / failed --> kafka
-    kafka --> notification
+    transfer -- debit / credit / refund commands --> kafka{{Kafka}}
+    kafka --> account
+    account -- command outcomes --> kafka
+    transfer -- transfer.lifecycle --> kafka
+    kafka -- transfer.lifecycle --> notification
 
     account --- adb[(account_db)]
     transfer --- tdb[(transfer_db)]
@@ -52,7 +53,7 @@ flowchart LR
 | [`transfer-service`](#transfer-service-and-the-kafka-saga) | Transfer API, Kafka saga orchestration, idempotency keys | ✅ |
 | [`exchange-rate-service`](#exchange-rate-service-soap) | SOAP endpoint (WSDL-first), official CBAR rates | ✅ |
 | `exchange-rate-contract` | WSDL, XSD and the JAXB classes generated from them, shared by server and client | ✅ |
-| `notification-service` | Kafka consumer, e-mail notifications, dead-letter replay | ⏳ |
+| [`notification-service`](#notification-service) | In-app inbox fed by transfer outcomes from Kafka | ✅ |
 
 ## Design principles
 
@@ -212,6 +213,35 @@ curl -s -H "Content-Type: text/xml" http://localhost:8083/ws -d '
 </soapenv:Envelope>'
 ```
 
+## notification-service
+
+When a saga ends, transfer-service publishes a `TransferLifecycleEvent` to `transfer.lifecycle`
+(through the outbox, in the same transaction that stores the final status). Unlike the saga topics,
+this is a public domain event: other services can react to it without knowing how the saga works.
+
+notification-service (port 8084, own `notification_db`) turns each outcome into a message in the
+initiator's inbox:
+
+| Outcome | Notification |
+|---|---|
+| `COMPLETED` | "Your transfer of 25.00 AZN was completed." (cross-currency: also what the recipient received) |
+| `FAILED` | the reason in plain words, e.g. "not enough funds", and that no money moved |
+| `COMPENSATED` | the transfer could not be delivered and the money was returned |
+| `COMPENSATION_FAILED` | the bank is reviewing it; no action needed |
+
+- **Exactly one notification per outcome.** The event id is recorded in `processed_messages` in the
+  same transaction as the notification, and `(transfer_id, type)` is unique as a second guard.
+- **Malformed events** go to `transfer.lifecycle-dlt` instead of blocking the partition.
+- **Privacy.** The recipient is always the caller's token `sub`. Someone else's notification answers
+  `404`, like a missing one, so ids cannot be probed.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/notifications?unreadOnly=true` | My notifications, newest first |
+| `GET` | `/api/v1/notifications/unread-count` | Unread count, for a badge |
+| `POST` | `/api/v1/notifications/{id}/read` | Mark one as read |
+| `POST` | `/api/v1/notifications/read-all` | Mark all as read |
+
 ## Redis
 
 Redis is used only where a lost or stale value is harmless, and every use **fails open**: if Redis
@@ -283,6 +313,7 @@ docker compose --profile tools up -d   # optional: Kafka UI on http://localhost:
 ./gradlew :account-service:bootRun   # API docs: http://localhost:8081/swagger-ui.html
 ./gradlew :transfer-service:bootRun  # http://localhost:8082/swagger-ui.html
 ./gradlew :exchange-rate-service:bootRun  # SOAP: http://localhost:8083/ws/exchange-rates.wsdl
+./gradlew :notification-service:bootRun   # http://localhost:8084/swagger-ui.html
 ./gradlew :gateway:bootRun           # public entry point: http://localhost:8080
 ```
 
@@ -297,7 +328,7 @@ PostgreSQL creates one database per service on first start (`account_db`, `trans
 - [x] **Stage 3**: `transfer-service` with transactional outbox, Kafka saga, idempotent consumers, DLT
 - [x] **Stage 4**: Redis idempotency keys, caching, rate limiting, distributed locks
 - [x] **Stage 5**: SOAP `exchange-rate-service` (Spring Web Services, WSDL-first) and SOAP client
-- [ ] **Stage 6**: `notification-service`
+- [x] **Stage 6**: `notification-service`
 - [ ] **Stage 7**: Observability: Micrometer, Prometheus, Grafana, distributed tracing
 - [ ] **Stage 8**: Kubernetes manifests with Kustomize, probes, HPA, local `kind` cluster
 - [ ] **Stage 9**: Design-decision notes and Postman collection

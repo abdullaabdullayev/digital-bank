@@ -55,6 +55,16 @@ spring:
                     key-resolver: "#{@userKeyResolver}"
                     redis-rate-limiter.replenishRate: ${RATE_LIMIT_DEFAULT_REPLENISH:20}
                     redis-rate-limiter.burstCapacity: ${RATE_LIMIT_DEFAULT_BURST:40}
+            - id: notification-service
+              uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/api/v1/notifications/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_DEFAULT_REPLENISH:20}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_DEFAULT_BURST:40}
 
 management:
   endpoints:
