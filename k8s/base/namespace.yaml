@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: digital-bank
+  labels:
+    # pods must satisfy the "restricted" Pod Security Standard (infra pods included)
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted

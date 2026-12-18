@@ -1,0 +1,46 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Local cluster (kind). Images are built on the machine and loaded into kind by k8s/kind-up.sh.
+#   kubectl apply -k k8s/overlays/local   (needs --load-restrictor=LoadRestrictionsNone via kustomize)
+resources:
+  - ../../base
+images:
+  - {name: digital-bank/account-service, newTag: dev}
+  - {name: digital-bank/transfer-service, newTag: dev}
+  - {name: digital-bank/exchange-rate-service, newTag: dev}
+  - {name: digital-bank/notification-service, newTag: dev}
+  - {name: digital-bank/gateway, newTag: dev}
+secretGenerator:
+  # copy secrets.env.example to secrets.env (git-ignored) and change the values
+  - name: bank-secrets
+    envs:
+      - secrets.env
+patches:
+  # kind maps these node ports to localhost:8080 and localhost:8180 (see kind-config.yaml)
+  - target: {kind: Service, name: gateway}
+    patch: |-
+      - op: add
+        path: /spec/type
+        value: NodePort
+      - op: add
+        path: /spec/ports/0/nodePort
+        value: 30080
+  - target: {kind: Service, name: keycloak}
+    patch: |-
+      - op: add
+        path: /spec/type
+        value: NodePort
+      - op: add
+        path: /spec/ports/0/nodePort
+        value: 30180
+  # a laptop has little memory: smaller requests, every trace kept for debugging
+  - target: {kind: Deployment, labelSelector: "app.kubernetes.io/component in (backend,edge)"}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests
+        value: {cpu: 100m, memory: 320Mi}
+  - target: {kind: ConfigMap, name: bank-config}
+    patch: |-
+      - op: replace
+        path: /data/TRACING_SAMPLING_PROBABILITY
+        value: "1.0"

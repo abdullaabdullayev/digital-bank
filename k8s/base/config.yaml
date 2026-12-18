@@ -1,0 +1,24 @@
+# Settings shared by all application services. Service-specific values live in each Deployment.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bank-config
+data:
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  # Tokens are issued for the public Keycloak address (what the browser / Postman sees) ...
+  KEYCLOAK_ISSUER_URI: http://localhost:8180/realms/digital-bank
+  # ... but signing keys are fetched inside the cluster. Spring validates the "iss" claim
+  # against the issuer URI and downloads keys from this URI.
+  SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8180/realms/digital-bank/protocol/openid-connect/certs
+  ACCOUNT_SERVICE_URL: http://account-service:8081
+  TRANSFER_SERVICE_URL: http://transfer-service:8082
+  EXCHANGE_RATE_SERVICE_URL: http://exchange-rate-service:8083/ws
+  NOTIFICATION_SERVICE_URL: http://notification-service:8084
+  ACCOUNT_DB_URL: jdbc:postgresql://postgres:5432/account_db
+  TRANSFER_DB_URL: jdbc:postgresql://postgres:5432/transfer_db
+  NOTIFICATION_DB_URL: jdbc:postgresql://postgres:5432/notification_db
+  SERVER_SHUTDOWN: graceful
+  SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: 20s
+  TRACING_SAMPLING_PROBABILITY: "0.1"

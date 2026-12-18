@@ -1,0 +1,27 @@
+# TLS termination at the ingress controller; certificates from cert-manager.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: digital-bank
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [api.digital-bank.example.com, auth.digital-bank.example.com]
+      secretName: digital-bank-tls
+  rules:
+    - host: api.digital-bank.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: gateway, port: {number: 8080}}
+    - host: auth.digital-bank.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: keycloak, port: {number: 8180}}

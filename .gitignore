@@ -17,3 +17,6 @@ out/
 # OS
 .DS_Store
 Thumbs.db
+
+# Kubernetes local secrets
+k8s/**/secrets.env

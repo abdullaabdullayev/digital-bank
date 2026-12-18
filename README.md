@@ -296,6 +296,55 @@ docker compose --profile observability up -d   # Prometheus :9090, Grafana :3000
 export MANAGEMENT_OTLP_TRACING_ENDPOINT=http://localhost:4318/v1/traces   # before bootRun, to export traces
 ```
 
+## Kubernetes
+
+The services ship as container images and run on Kubernetes with plain manifests and Kustomize
+([`k8s/`](k8s)).
+
+**Images.** One [`Dockerfile`](Dockerfile) builds every service (`--build-arg SERVICE=gateway`).
+The Gradle stage is identical for all services, so Docker builds it once and reuses it. The runtime
+image is a JRE with the Spring Boot layers extracted (dependencies first, application classes last),
+so a code change only rebuilds the small top layer. The process runs as a non-root user (uid 10001)
+and sizes its heap from the container memory limit (`-XX:MaxRAMPercentage=75`).
+
+```
+k8s/
+├── base/                  everything the bank needs, in namespace digital-bank
+│   ├── infra/             PostgreSQL, Kafka (KRaft), Redis, Keycloak
+│   ├── services/          the five Spring Boot services
+│   ├── config.yaml        shared settings (ConfigMap)
+│   └── network-policies.yaml
+├── overlays/
+│   ├── local/             kind: local images, NodePorts, secrets from a git-ignored file
+│   └── production/        GHCR images, 2+ replicas, HPA, PodDisruptionBudget, TLS ingress
+└── kind-up.sh             build images, create the cluster, deploy, wait until ready
+```
+
+| Concern | How it is handled |
+|---|---|
+| **Health** | startup probe (up to 3 min for Flyway and Kafka), then liveness on `/actuator/health/liveness` and readiness on `/actuator/health/readiness` |
+| **Zero-downtime deploys** | rolling update with `maxUnavailable: 0`; a `preStop` pause lets traffic drain, then Spring shuts down gracefully (`SERVER_SHUTDOWN=graceful`) |
+| **Scaling** | HPA on 70% CPU, 2–6 pods, slow scale-in to avoid flapping; pods spread across nodes |
+| **Availability** | PodDisruptionBudget: a node drain never stops the last pod of a service |
+| **Pod security** | non-root, read-only root filesystem (only `/tmp` is writable), all Linux capabilities dropped, seccomp `RuntimeDefault`, no service-account token |
+| **Network** | default-deny ingress; only the gateway and Keycloak are reachable from outside, PostgreSQL only from the services that own a database, the SOAP service only from transfer-service |
+| **Secrets** | never in Git: the local overlay generates them from `secrets.env`, production expects them from the platform (External Secrets / Sealed Secrets) |
+| **Tokens** | Keycloak issues tokens for its public address; services check that issuer but download signing keys inside the cluster (`jwk-set-uri`) |
+
+Kubernetes injects variables like `KAFKA_PORT=tcp://...` for every Service, which the Kafka image and
+Spring would read as configuration, so every pod sets `enableServiceLinks: false`.
+
+Run it locally (needs Docker, [kind](https://kind.sigs.k8s.io) and kubectl):
+
+```bash
+./k8s/kind-up.sh                         # gateway http://localhost:8080, Keycloak http://localhost:8180
+kubectl -n digital-bank get pods
+kind delete cluster --name digital-bank  # remove everything
+```
+
+CI builds all five images, checks that they run as non-root, and validates both overlays against
+the Kubernetes 1.31 API schema with kubeconform.
+
 ## Security
 
 Authentication is delegated to **Keycloak** (OpenID Connect). The `digital-bank` realm, with its
@@ -369,7 +418,7 @@ PostgreSQL creates one database per service on first start (`account_db`, `trans
 - [x] **Stage 5**: SOAP `exchange-rate-service` (Spring Web Services, WSDL-first) and SOAP client
 - [x] **Stage 6**: `notification-service`
 - [x] **Stage 7**: Observability: Micrometer, Prometheus, Grafana, distributed tracing
-- [ ] **Stage 8**: Kubernetes manifests with Kustomize, probes, HPA, local `kind` cluster
+- [x] **Stage 8**: Kubernetes manifests with Kustomize, probes, HPA, local `kind` cluster
 - [ ] **Stage 9**: Design-decision notes and Postman collection
 
 ## Tech stack
@@ -377,4 +426,4 @@ PostgreSQL creates one database per service on first start (`account_db`, `trans
 Java 21 · Spring Boot 3.5 · Spring Cloud 2025.0 · Spring Web Services · Spring Kafka ·
 Spring Data JPA / Redis · PostgreSQL 16 · Flyway · Apache Kafka 3.9 (KRaft) · Redis 7 · Keycloak ·
 Micrometer · OpenTelemetry · Prometheus · Grafana · Tempo ·
-JUnit 5 · Testcontainers · Gradle · Docker Compose · Kubernetes
+JUnit 5 · Testcontainers · Gradle · Docker · Docker Compose · Kubernetes · Kustomize · kind

@@ -1,0 +1,39 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Production-shaped overlay: images from GHCR pinned to a release tag, two replicas of every
+# service spread over nodes, autoscaling, disruption budgets and TLS ingress.
+# The "bank-secrets" Secret is not generated here: it is created by the platform
+# (External Secrets Operator / Sealed Secrets) so no credential lives in Git.
+resources:
+  - ../../base
+  - hpa.yaml
+  - pdb.yaml
+  - ingress.yaml
+images:
+  - {name: digital-bank/account-service, newName: ghcr.io/abdullaabdullayev/digital-bank-account-service, newTag: "1.0.0"}
+  - {name: digital-bank/transfer-service, newName: ghcr.io/abdullaabdullayev/digital-bank-transfer-service, newTag: "1.0.0"}
+  - {name: digital-bank/exchange-rate-service, newName: ghcr.io/abdullaabdullayev/digital-bank-exchange-rate-service, newTag: "1.0.0"}
+  - {name: digital-bank/notification-service, newName: ghcr.io/abdullaabdullayev/digital-bank-notification-service, newTag: "1.0.0"}
+  - {name: digital-bank/gateway, newName: ghcr.io/abdullaabdullayev/digital-bank-gateway, newTag: "1.0.0"}
+patches:
+  - target: {kind: Deployment, labelSelector: "app.kubernetes.io/component in (backend,edge)"}
+    path: high-availability.yaml
+  - target: {kind: ConfigMap, name: bank-config}
+    patch: |-
+      - op: replace
+        path: /data/KEYCLOAK_ISSUER_URI
+        value: https://auth.digital-bank.example.com/realms/digital-bank
+  - target: {kind: Deployment, name: keycloak}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: keycloak
+      spec:
+        template:
+          spec:
+            containers:
+              - name: keycloak
+                env:
+                  - name: KC_HOSTNAME
+                    value: https://auth.digital-bank.example.com
