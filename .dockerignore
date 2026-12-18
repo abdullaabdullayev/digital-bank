@@ -1,0 +1,12 @@
+.git
+.github
+.gradle
+.idea
+.vscode
+**/build
+**/out
+.env
+.env.*
+k8s
+infra/observability
+*.md
