@@ -67,10 +67,23 @@ spring:
                     redis-rate-limiter.burstCapacity: ${RATE_LIMIT_DEFAULT_BURST:40}
 
 management:
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      # buckets for latency percentiles in Grafana (histogram_quantile)
+      percentiles-histogram:
+        http.server.requests: true
+        bank.transfer.duration: true
+  tracing:
+    sampling:
+      # every request is traced locally; lower it in production
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    # traces are exported only when MANAGEMENT_OTLP_TRACING_ENDPOINT is set (e.g. http://tempo:4318/v1/traces)
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       probes:

@@ -8,6 +8,7 @@ import com.digitalbank.transfer.model.IllegalTransitionException;
 import com.digitalbank.transfer.model.Transfer;
 import com.digitalbank.transfer.model.TransferStatus;
 import com.digitalbank.transfer.repository.TransferRepository;
+import com.digitalbank.transfer.service.TransferMetrics;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -35,9 +36,11 @@ public class TransferEventListener {
     private final OutboxWriter outbox;
     private final TransactionTemplate transaction;
     private final ObjectMapper objectMapper;
+    private final TransferMetrics metrics;
 
     public TransferEventListener(TransferRepository transfers, ProcessedMessages processed, OutboxWriter outbox,
-                                 TransactionTemplate transaction, ObjectMapper objectMapper) {
+                                 TransactionTemplate transaction, ObjectMapper objectMapper, TransferMetrics metrics) {
+        this.metrics = metrics;
         this.transfers = transfers;
         this.processed = processed;
         this.outbox = outbox;
@@ -68,6 +71,7 @@ public class TransferEventListener {
             if (transfer.getStatus().isFinal()) {
                 // in the same transaction: the outcome is announced exactly when it is stored
                 outbox.write(Topics.TRANSFER_LIFECYCLE, transfer.getId().toString(), transfer.outcome());
+                metrics.finished(transfer);
             }
             if (transfer.getStatus() == TransferStatus.COMPENSATION_FAILED) {
                 log.error("Transfer {} could not be compensated ({}); manual action required",

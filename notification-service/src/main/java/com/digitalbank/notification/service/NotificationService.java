@@ -5,6 +5,7 @@ import com.digitalbank.common.messaging.TransferLifecycleEvent;
 import com.digitalbank.notification.exception.NotificationErrorCode;
 import com.digitalbank.notification.model.Notification;
 import com.digitalbank.notification.repository.NotificationRepository;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -26,8 +27,10 @@ public class NotificationService {
 
     private final NotificationRepository notifications;
     private final Clock clock;
+    private final MeterRegistry meters;
 
-    public NotificationService(NotificationRepository notifications, Clock clock) {
+    public NotificationService(NotificationRepository notifications, Clock clock, MeterRegistry meters) {
+        this.meters = meters;
         this.notifications = notifications;
         this.clock = clock;
     }
@@ -47,8 +50,10 @@ public class NotificationService {
         if (notifications.existsByTransferIdAndType(event.transferId(), text.get().type())) {
             return Optional.empty();
         }
-        return Optional.of(notifications.save(new Notification(event.initiatedBy(), text.get().type(),
-                text.get().title(), text.get().message(), event.transferId())));
+        Notification saved = notifications.save(new Notification(event.initiatedBy(), text.get().type(),
+                text.get().title(), text.get().message(), event.transferId()));
+        meters.counter("bank.notifications.created", "type", saved.getType().name()).increment();
+        return Optional.of(saved);
     }
 
     @Transactional(readOnly = true)

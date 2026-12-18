@@ -24,7 +24,8 @@ import java.util.concurrent.TimeUnit;
  * them poll at a time; {@code SKIP LOCKED} keeps it safe even without the lock.
  * <p>
  * Delivery is therefore at-least-once, which is why every consumer
- * is idempotent ({@link ProcessedMessages}).
+ * is idempotent ({@link ProcessedMessages}). The trace of the original request is continued when
+ * the message is published ({@link OutboxTracing}).
  */
 public class OutboxRelay {
 
@@ -33,13 +34,15 @@ public class OutboxRelay {
     private final JdbcTemplate jdbc;
     private final KafkaTemplate<String, String> kafka;
     private final TransactionTemplate transaction;
+    private final OutboxTracing tracing;
     private final int batchSize;
 
     public OutboxRelay(JdbcTemplate jdbc, KafkaTemplate<String, String> kafka,
-                       TransactionTemplate transaction, int batchSize) {
+                       TransactionTemplate transaction, OutboxTracing tracing, int batchSize) {
         this.jdbc = jdbc;
         this.kafka = kafka;
         this.transaction = transaction;
+        this.tracing = tracing;
         this.batchSize = batchSize;
     }
 
@@ -59,17 +62,19 @@ public class OutboxRelay {
     /** Publishes one batch; returns how many messages were sent. */
     int publishBatch() {
         List<Row> rows = jdbc.query("""
-                        select id, topic, message_key, payload from outbox_messages
+                        select id, topic, message_key, payload, trace_parent from outbox_messages
                         where published_at is null
                         order by created_at, id
                         limit ? for update skip locked
                         """,
                 (rs, i) -> new Row(rs.getObject("id", UUID.class), rs.getString("topic"),
-                        rs.getString("message_key"), rs.getString("payload")),
+                        rs.getString("message_key"), rs.getString("payload"), rs.getString("trace_parent")),
                 batchSize);
         for (Row row : rows) {
             try {
-                kafka.send(row.topic(), row.key(), row.payload()).get(10, TimeUnit.SECONDS);
+                tracing.inStoredContext(row.traceParent(), "outbox publish " + row.topic(),
+                        () -> kafka.send(row.topic(), row.key(), row.payload()))
+                        .get(10, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted while publishing outbox message", e);
@@ -82,6 +87,6 @@ public class OutboxRelay {
         return rows.size();
     }
 
-    private record Row(UUID id, String topic, String key, String payload) {
+    private record Row(UUID id, String topic, String key, String payload, String traceParent) {
     }
 }

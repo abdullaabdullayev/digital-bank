@@ -1,0 +1,50 @@
+# Alerts that matter for a bank: money stuck, messages lost, customers failing.
+groups:
+  - name: digital-bank
+    rules:
+      - alert: TransferNeedsManualAction
+        expr: increase(bank_transfers_finished_total{status="COMPENSATION_FAILED"}[15m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: A transfer could not be compensated; money is held in transit and needs manual action
+
+      - alert: OutboxBacklogGrowing
+        expr: bank_outbox_pending > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.application }} has {{ $value }} unpublished outbox messages (Kafka down or relay stuck)"
+
+      - alert: DeadLettersArriving
+        expr: increase(bank_kafka_dead_letters_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Messages from {{ $labels.topic }} were moved to the dead-letter topic"
+
+      - alert: HighServerErrorRate
+        expr: |
+          sum by (application) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            / sum by (application) (rate(http_server_requests_seconds_count[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "More than 5% of requests to {{ $labels.application }} fail with 5xx"
+
+      - alert: ExchangeRatesUnavailable
+        expr: increase(bank_cbar_requests_total{outcome="failure"}[30m]) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: CBAR rates cannot be loaded; cross-currency transfers may be refused
+
+      - alert: ServiceDown
+        expr: up{job="digital-bank"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} is not responding to scrapes"

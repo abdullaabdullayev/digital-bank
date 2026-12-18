@@ -17,6 +17,8 @@ dependencies {
     implementation "net.javacrumbs.shedlock:shedlock-provider-redis-spring:${shedlockVersion}"
     implementation 'org.springframework.boot:spring-boot-autoconfigure'
     implementation 'org.slf4j:slf4j-api'
+    implementation 'io.micrometer:micrometer-core'
+    implementation 'io.micrometer:micrometer-tracing'
     compileOnly 'org.springframework.data:spring-data-redis'
 
     testImplementation 'org.springframework.data:spring-data-redis'

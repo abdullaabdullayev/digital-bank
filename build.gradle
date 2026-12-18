@@ -36,6 +36,15 @@ subprojects {
         testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     }
 
+    // Every runnable service: Prometheus metrics and distributed tracing (OpenTelemetry, OTLP export)
+    plugins.withId('org.springframework.boot') {
+        dependencies {
+            implementation 'io.micrometer:micrometer-tracing-bridge-otel'
+            implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
+            runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
+        }
+    }
+
     tasks.withType(JavaCompile).configureEach {
         options.compilerArgs += ['-parameters']
     }

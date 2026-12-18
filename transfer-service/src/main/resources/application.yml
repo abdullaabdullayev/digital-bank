@@ -28,6 +28,11 @@ spring:
         enabled: false
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # trace context travels in Kafka headers, so one trace covers HTTP -> Kafka -> consumer
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
     producer:
       acks: all
     consumer:
@@ -47,10 +52,23 @@ bank:
     read-timeout: 5s
 
 management:
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      # buckets for latency percentiles in Grafana (histogram_quantile)
+      percentiles-histogram:
+        http.server.requests: true
+        bank.transfer.duration: true
+  tracing:
+    sampling:
+      # every request is traced locally; lower it in production
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    # traces are exported only when MANAGEMENT_OTLP_TRACING_ENDPOINT is set (e.g. http://tempo:4318/v1/traces)
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       probes:

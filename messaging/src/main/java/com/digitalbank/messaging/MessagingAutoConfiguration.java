@@ -2,6 +2,12 @@ package com.digitalbank.messaging;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.binder.MeterBinder;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -20,6 +26,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.CommonErrorHandler;
+import org.springframework.kafka.listener.ConsumerRecordRecoverer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -42,15 +49,21 @@ public class MessagingAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    OutboxWriter outboxWriter(JdbcTemplate jdbc, ObjectMapper objectMapper) {
-        return new OutboxWriter(jdbc, objectMapper);
+    OutboxTracing outboxTracing(ObjectProvider<Tracer> tracer, ObjectProvider<Propagator> propagator) {
+        return new OutboxTracing(tracer, propagator);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    OutboxWriter outboxWriter(JdbcTemplate jdbc, ObjectMapper objectMapper, OutboxTracing tracing) {
+        return new OutboxWriter(jdbc, objectMapper, tracing);
     }
 
     @Bean
     @ConditionalOnMissingBean
     OutboxRelay outboxRelay(JdbcTemplate jdbc, KafkaTemplate<String, String> kafka, TransactionTemplate transaction,
-                            @Value("${bank.outbox.batch-size:100}") int batchSize) {
-        return new OutboxRelay(jdbc, kafka, transaction, batchSize);
+                            OutboxTracing tracing, @Value("${bank.outbox.batch-size:100}") int batchSize) {
+        return new OutboxRelay(jdbc, kafka, transaction, tracing, batchSize);
     }
 
     @Bean
@@ -62,16 +75,39 @@ public class MessagingAutoConfiguration {
     /**
      * Failed records are retried with exponential backoff (0.5s, 1s, 2s, 4s), then published to
      * {@code <topic>-dlt} so one poison message cannot block its partition. Malformed JSON is not
-     * retried: it would fail the same way every time.
+     * retried: it would fail the same way every time. Every dead letter is counted in
+     * {@code bank.kafka.dead.letters} (tag {@code topic}), so an alert can fire on it.
      */
     @Bean
     @ConditionalOnMissingBean(CommonErrorHandler.class)
-    DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, String> kafka) {
+    DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, String> kafka, ObjectProvider<MeterRegistry> meters) {
         ExponentialBackOff backOff = new ExponentialBackOff(500, 2.0);
         backOff.setMaxElapsedTime(8_000);
-        DefaultErrorHandler handler = new DefaultErrorHandler(new DeadLetterPublishingRecoverer(kafka), backOff);
+        DeadLetterPublishingRecoverer deadLetters = new DeadLetterPublishingRecoverer(kafka);
+        ConsumerRecordRecoverer countingRecoverer = (record, ex) -> {
+            meters.ifAvailable(registry -> registry.counter("bank.kafka.dead.letters", "topic", record.topic())
+                    .increment());
+            deadLetters.accept(record, ex);
+        };
+        DefaultErrorHandler handler = new DefaultErrorHandler(countingRecoverer, backOff);
         handler.addNotRetryableExceptions(JsonProcessingException.class);
         return handler;
+    }
+
+    /**
+     * {@code bank.outbox.pending}: messages written but not yet published. A growing value means
+     * Kafka is unreachable or the relay is stuck. Read on each scrape (cheap: partial index).
+     */
+    @Bean
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.MeterRegistry")
+    MeterBinder outboxMetrics(JdbcTemplate jdbc) {
+        return registry -> Gauge.builder("bank.outbox.pending", jdbc, j -> {
+                    Long pending = j.queryForObject(
+                            "select count(*) from outbox_messages where published_at is null", Long.class);
+                    return pending == null ? 0 : pending;
+                })
+                .description("Outbox messages not yet published to Kafka")
+                .register(registry);
     }
 
     /**

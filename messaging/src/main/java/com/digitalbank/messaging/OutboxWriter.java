@@ -23,10 +23,12 @@ public class OutboxWriter {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final OutboxTracing tracing;
 
-    public OutboxWriter(JdbcTemplate jdbc, ObjectMapper objectMapper) {
+    public OutboxWriter(JdbcTemplate jdbc, ObjectMapper objectMapper, OutboxTracing tracing) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
+        this.tracing = tracing;
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -38,8 +40,9 @@ public class OutboxWriter {
             throw new IllegalArgumentException("Message cannot be serialized: " + message.getClass(), e);
         }
         jdbc.update("""
-                insert into outbox_messages (id, topic, message_key, payload, created_at)
-                values (?, ?, ?, ?, ?)
-                """, UUID.randomUUID(), topic, key, payload, Timestamp.from(Instant.now()));
+                insert into outbox_messages (id, topic, message_key, payload, created_at, trace_parent)
+                values (?, ?, ?, ?, ?, ?)
+                """, UUID.randomUUID(), topic, key, payload, Timestamp.from(Instant.now()),
+                tracing.currentTraceParent());
     }
 }
